@@ -1,5 +1,5 @@
 // Standing attaches → push. Watches session streams on the local API and
-// turns approval_requested / done / error frames into FCM notifications.
+// turns interruption_requested / done / error frames into FCM notifications.
 // Without FCM configured it degrades to log lines, so the tunnel part of
 // the connector is testable long before Firebase exists.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -97,9 +97,9 @@ export class PushWatcher {
   }
 
   async #attachOnce(sessionId, signal) {
-    const afterSeq = this.state.sessions[sessionId] ?? 0;
+    const lastSeq = this.state.sessions[sessionId] ?? 0;
     const res = await fetch(
-        `${this.apiBase}/api/sessions/${sessionId}/stream?afterSeq=${afterSeq}`,
+        `${this.apiBase}/api/sessions/${sessionId}/stream?lastSeq=${lastSeq}`,
         { headers: { accept: 'text/event-stream' }, signal });
     if (res.status === 404) {
       // Session gone (or a server from before the stream endpoint) — stop watching.
@@ -126,12 +126,12 @@ export class PushWatcher {
       this.#save();
     }
     const type = frame.event?.type;
-    if (type === 'approval_requested') {
+    if (type === 'interruption_requested') {
       this.#notify('Agent wartet auf Freigabe',
-          `${frame.event.toolName ?? 'Ein Tool'} möchte ausgeführt werden.`, sessionId);
+          `${frame.event.interruption?.call?.toolName ?? 'Ein Tool'} möchte ausgeführt werden.`, sessionId);
     } else if (type === 'done' || type === 'error') {
       this.#notify(type === 'error' ? 'Turn fehlgeschlagen' : 'Turn fertig',
-          frame.event.finalText?.slice(0, 120) ?? frame.event.error ?? '', sessionId);
+          frame.event.text?.slice(0, 120) ?? '', sessionId);
     }
   }
 

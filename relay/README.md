@@ -22,7 +22,7 @@ when an agent is waiting for an approval.
 | Folder | What it is |
 |--------|------------|
 | [`relay-server/`](relay-server/) | The dumb switch — Node.js, made for Cloud Run. Authenticates both sides, pairs device ↔ server, forwards frames. Persists nothing. |
-| [`connector/`](connector/) | `mc-agent-remote-connector` — runs next to the agent server at home. Replays tunnel frames against the local API ([`api-proxy.js`](connector/api-proxy.js)), holds standing attaches on watched sessions and turns `approval_requested` / `done` into push notifications. Two entrypoints, one per transport: [`connector.js`](connector/connector.js) (WS relay) and [`connector-rtdb.js`](connector/connector-rtdb.js) (Firebase-only). |
+| [`connector/`](connector/) | `mc-agent-remote-connector` — runs next to the agent server at home. Replays tunnel frames against the local API ([`api-proxy.js`](connector/api-proxy.js)), holds standing attaches on watched sessions and turns `interruption_requested` / `done` into push notifications. Two entrypoints, one per transport: [`connector.js`](connector/connector.js) (WS relay) and [`connector-rtdb.js`](connector/connector-rtdb.js) (Firebase-only). |
 | [`pwa/`](pwa/) | The phone client for Firebase Hosting. Session list, chat with a stream-reattach loop, approval cards. Modeled on the JavaFX `ApiClient` — same endpoints, same frames, transport chosen at pairing time. |
 | [`rtdb/`](rtdb/) | The parallel **Firebase-only variant**: the Realtime Database is the relay — no Cloud Run, no relay process. Security rules + setup, see its [README](rtdb/README.md) and the step-by-step [SETUP.md](rtdb/SETUP.md) (plus [`setup-firebase.sh`](rtdb/setup-firebase.sh)). |
 
@@ -51,7 +51,7 @@ Phone → relay → connector:
 ```json
 { "reqId": "r-4711",
   "method": "GET",
-  "path": "/api/sessions/9f2…/stream?afterSeq=182",
+  "path": "/api/sessions/9f2…/stream?lastSeq=182",
   "body": null }
 ```
 
@@ -70,21 +70,21 @@ Bodies travel as UTF-8 text — the API is JSON and SSE throughout.
 
 ## The approval round-trip
 
-The core case. The agent turn is never aborted — it parks on a suspended
-tool task and continues on the same stream after the answer. The phone
-re-enters with its last `seq` cursor:
+The core case. The agent turn is never aborted — it waits for the answer
+and continues on the session stream after it. The phone re-enters with its
+last `seq` cursor:
 
-1. A tool call needs approval; the API persists `APPROVAL_REQUEST` and
-   emits `approval_requested` on the session stream.
+1. A tool call needs approval; the API keeps the question and emits
+   `interruption_requested` on the session stream.
 2. The connector's standing attach sees the frame → FCM push:
    *"Agent is waiting for an approval."*
-3. The phone opens, attaches `GET /api/sessions/{id}/stream?afterSeq=182`
+3. The phone opens, attaches `GET /api/sessions/{id}/stream?lastSeq=182`
    through the tunnel — replay from seq 183, then live.
-4. `POST /api/sessions/{id}/approvals/{callId}?approved=true&scope=once`
-   — the parked tool task wakes up, the turn continues, live tokens keep
+4. `POST /api/sessions/{id}/interruptions/{callId}/answer` with `{"approved": true}`
+   — the waiting call runs, the turn continues, live tokens keep
    flowing over the already-attached stream.
 
-The `afterSeq` cursor lives in the PWA's localStorage — that is what
+The `lastSeq` cursor lives in the PWA's localStorage — that is what
 survives app switches, dead spots, and the 120-second timeout of the
 server's SSE emitters.
 
@@ -106,7 +106,7 @@ server's SSE emitters.
    through the relay (see below).
 2. **Pairing and tokens** (QR in the admin UI, auth on the API).
 3. **PWA** with session list, reattach loop, and approval cards.
-4. **FCM push** for `approval_requested` and `done`.
+4. **FCM push** for `interruption_requested` and `done`.
 
 ## Running it locally
 

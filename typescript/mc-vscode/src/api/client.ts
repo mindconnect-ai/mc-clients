@@ -10,29 +10,38 @@ export interface Agent {
   description: string;
 }
 
-/** One tool on an agent, as the server reads and writes it; bound by name, the id is per agent. */
+/** One tool on an agent, as the server reads and writes it; bound by name, the binding's id is in the metadata. */
 export interface AgentToolBinding {
-  id?: string;
   name: string;
-  description?: string;
-  overrides?: Record<string, unknown>;
-  enabled?: boolean;
-  deferred?: boolean;
-  needsApproval?: boolean;
-  maxResultChars?: number | null;
+  deferred: boolean;
+  metadata?: Record<string, unknown>;
 }
 
-export interface AgentDefinition {
+/** The stored agent — only the fields the extension reads or writes. */
+export interface ManagedAgent {
   id: string;
-  name: string;
-  description?: string;
-  systemPrompt?: string;
-  tools?: AgentToolBinding[];
+  version: number;
+  status?: string;
+  definition: {
+    name: string;
+    description?: string | null;
+    instructions?: string | null;
+    tools?: AgentToolBinding[];
+  };
 }
 
 export interface Session {
   id: string;
-  workingDir?: string | null;
+  workingDirectory?: string | null;
+}
+
+/** A tool call that waits for a person — here a tool approval; its id is call.callId. */
+export interface Interruption {
+  turnId: string;
+  sessionId: string;
+  kind: string;
+  call: { callId: string; toolName: string; arguments?: Record<string, unknown> };
+  details: Record<string, unknown>;
 }
 
 /** One SSE StreamEventFrame — only the fields the extension reads. */
@@ -43,11 +52,12 @@ export interface Frame {
   arguments?: Record<string, unknown>;
   result?: string;
   durationMs?: number;
-  finalText?: string;
   error?: string;
   agentName?: string;
   taskId?: string;
   inner?: Frame;
+  interruption?: Interruption;
+  turnId?: string;
 }
 
 export type ApprovalScope = "once" | "session";
@@ -74,64 +84,58 @@ export class MindconnectClient {
   }
 
   async listAgents(): Promise<Agent[]> {
-    const agents = await this.json<any[]>("/api/agents");
+    const agents = await this.json<ManagedAgent[]>("/api/agents");
     return agents
       .filter((a) => (a.status ?? "ACTIVE") === "ACTIVE")
-      .map((a) => ({ id: a.id, name: a.name ?? a.id, description: a.description ?? "" }))
+      .map((a) => ({ id: a.id, name: a.definition.name ?? a.id, description: a.definition.description ?? "" }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** The agent as stored — tools, system prompt and all. */
-  agentDefinition(agentId: string): Promise<AgentDefinition> {
-    return this.json<AgentDefinition>(`/api/agents/${encodeURIComponent(agentId)}`);
+  /** The agent as stored — tools, instructions and all. */
+  agentDefinition(agentId: string): Promise<ManagedAgent> {
+    return this.json<ManagedAgent>(`/api/agents/${encodeURIComponent(agentId)}`);
   }
 
-  /** A copy named “{name}-copy”, without tools. */
-  copyAgent(agentId: string): Promise<AgentDefinition> {
-    return this.json<AgentDefinition>(`/api/agents/${encodeURIComponent(agentId)}/copy`, { method: "POST" });
+  /** A copy named “{name}-copy”, with the same tools. */
+  copyAgent(agentId: string): Promise<ManagedAgent> {
+    return this.json<ManagedAgent>(`/api/agents/${encodeURIComponent(agentId)}/copy`, { method: "POST" });
   }
 
-  /** Partial update — absent fields keep their value. */
-  updateAgent(agentId: string, patch: { name?: string; description?: string; systemPrompt?: string }): Promise<AgentDefinition> {
-    return this.json<AgentDefinition>(`/api/agents/${encodeURIComponent(agentId)}`, {
-      method: "PUT",
+  /** A JSON Merge Patch of the stored agent — what it does not name keeps its value, an array is replaced whole. */
+  updateAgent(agentId: string, patch: { version?: number; definition: Partial<ManagedAgent["definition"]> }): Promise<ManagedAgent> {
+    return this.json<ManagedAgent>(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
     });
   }
 
-  /** Replaces the agent's whole tool list. */
-  updateTools(agentId: string, tools: AgentToolBinding[]): Promise<AgentDefinition> {
-    return this.json<AgentDefinition>(`/api/agents/${encodeURIComponent(agentId)}/tools`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tools }),
-    });
-  }
-
-  /** A session working in {@code workingDir} — the file tools' base, named in the prompt. */
-  createSession(agentId: string, workingDir?: string, additionalDirs: string[] = []): Promise<Session> {
+  /** A session working in {@code workingDirectory} — the file tools' base, named in the prompt. */
+  createSession(agentId: string, workingDirectory?: string, additionalDirectories: string[] = []): Promise<Session> {
     return this.json<Session>("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agentId, workingDir, additionalDirs }),
+      body: JSON.stringify({ agentId, workingDirectory, additionalDirectories }),
     });
   }
 
   /** Moves a session to another folder; takes effect from the next turn on. */
-  async changeWorkingDir(sessionId: string, workingDir: string, additionalDirs: string[] = []): Promise<void> {
-    await this.json(`/api/sessions/${encodeURIComponent(sessionId)}/working-dir`, {
+  async changeWorkingDir(sessionId: string, workingDirectory: string, additionalDirectories: string[] = []): Promise<void> {
+    await this.json(`/api/sessions/${encodeURIComponent(sessionId)}/directories`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workingDir, additionalDirs }),
+      body: JSON.stringify({ workingDirectory, additionalDirectories }),
     });
   }
 
-  async answerApproval(sessionId: string, callId: string, approved: boolean, scope: ApprovalScope): Promise<void> {
+  async answerApproval(sessionId: string, interruptionId: string, approved: boolean, scope: ApprovalScope): Promise<void> {
     const res = await fetch(
-      this.url(`/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(callId)}`
-        + `?approved=${approved}&scope=${scope}`),
-      { method: "POST" },
+      this.url(`/api/sessions/${encodeURIComponent(sessionId)}/interruptions/${encodeURIComponent(interruptionId)}/answer`),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(approved && scope === "session" ? { approved, remember: true } : { approved }),
+      },
     );
     if (res.status === 404) throw new Error("This request is no longer open.");
     if (!res.ok) throw new Error(`approval: HTTP ${res.status}`);
@@ -143,9 +147,10 @@ export class MindconnectClient {
 
   /**
    * Sends the message and streams the turn's frames until the turn ends — a
-   * done or error frame; the server does not always close the stream after an
-   * error. fetch + a reader rather than EventSource: the endpoint takes a POST
-   * body, which EventSource cannot send.
+   * done or error frame. A turn that waits for an answer ends its own stream
+   * with an incomplete frame and goes on, once answered, on the session's
+   * stream: followed from there. fetch + a reader rather than EventSource:
+   * the endpoint takes a POST body, which EventSource cannot send.
    */
   async chat(sessionId: string, message: string, onFrame: (f: Frame) => void, signal?: AbortSignal): Promise<void> {
     const res = await fetch(this.url(`/api/sessions/${encodeURIComponent(sessionId)}/chat`), {
@@ -155,7 +160,36 @@ export class MindconnectClient {
       signal,
     });
     if (!res.ok || !res.body) throw new Error(`chat: HTTP ${res.status}`);
-    await readSse(res.body, onFrame);
+    let waiting: Frame | undefined;
+    await readSse(res.body, (frame: Frame) => {
+      onFrame(frame);
+      if (frame.type === "incomplete") waiting = frame;
+      return TURN_ENDS.has(frame.type) || frame.type === "incomplete";
+    });
+    if (waiting?.turnId) await this.follow(sessionId, waiting.turnId, onFrame, signal);
+  }
+
+  /**
+   * The rest of a waiting turn from the session's stream: what comes after the
+   * attached frame's latestSeq — what came before, the chat stream showed —
+   * until the turn ends.
+   */
+  private async follow(sessionId: string, turnId: string, onFrame: (f: Frame) => void, signal?: AbortSignal): Promise<void> {
+    const res = await fetch(this.url(`/api/sessions/${encodeURIComponent(sessionId)}/stream?lastSeq=0`), {
+      headers: { accept: "text/event-stream" },
+      signal,
+    });
+    if (!res.ok || !res.body) throw new Error(`stream: HTTP ${res.status}`);
+    let seen = Number.MAX_SAFE_INTEGER;
+    await readSse(res.body, (frame: { type?: string; latestSeq?: number; liveTurnId?: string | null; seq?: number; turnId?: string; event?: Frame }) => {
+      if (frame.type === "attached") {
+        seen = frame.latestSeq ?? 0;
+        return frame.liveTurnId !== turnId; // ended before we came: nothing more to follow
+      }
+      if (!frame.event || frame.turnId !== turnId || (frame.seq ?? 0) <= seen) return false;
+      onFrame(frame.event);
+      return TURN_ENDS.has(frame.event.type);
+    });
   }
 
   private url(path: string): string {
@@ -173,10 +207,10 @@ export class MindconnectClient {
   }
 }
 
-/** Parses an SSE body into JSON frames — one event per blank-line-separated block. */
-const TERMINAL_FRAMES = new Set(["done", "error"]);
+const TURN_ENDS = new Set(["done", "error"]);
 
-async function readSse(body: ReadableStream<Uint8Array>, onFrame: (f: Frame) => void): Promise<void> {
+/** Parses an SSE body into JSON frames — one event per blank-line-separated block — until onFrame says the stream has ended. */
+async function readSse<T>(body: ReadableStream<Uint8Array>, onFrame: (f: T) => boolean): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -188,14 +222,13 @@ async function readSse(body: ReadableStream<Uint8Array>, onFrame: (f: Frame) => 
       .map((line) => line.slice(5).replace(/^ /, ""))
       .join("\n");
     if (!data) return;
-    let frame: Frame;
+    let frame: T;
     try {
       frame = JSON.parse(data);
     } catch {
       return; // not a JSON frame (keep-alive comment or similar) — nothing to show
     }
-    onFrame(frame);
-    if (TERMINAL_FRAMES.has(frame.type)) ended = true;
+    if (onFrame(frame)) ended = true;
   };
   while (!ended) {
     const { value, done } = await reader.read();

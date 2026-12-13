@@ -34,6 +34,10 @@ evergreen download and installation instructions in
   GitHub has no jar for, Maven Central is asked as before. The launcher's tab
   is called *Releases* now. An older launcher or extension does not find
   server releases newer than 0.8.4.
+- **VS Code extension, chat and remote clients:** **speak the MindConnect 0.9 server API.** Sessions,
+  directories, agents, tool approvals and the session stream use the server's new names and addresses;
+  an approval answered after the turn paused continues from the session stream. Servers before 0.9 are
+  no longer supported.
 
 ### Fixed
 

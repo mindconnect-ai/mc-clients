@@ -1,7 +1,7 @@
 // Session list, chat with a stream-reattach loop, approval cards.
 // Modeled on the JavaFX ApiClient/ChatApp: same endpoints, same frames —
 // but every request travels through a tunnel (the WS relay or the
-// Firebase RTDB variant, chosen at pairing time), and the afterSeq
+// Firebase RTDB variant, chosen at pairing time), and the lastSeq
 // cursor lives in localStorage so the session survives app switches,
 // dead spots, and the server's 120-second SSE emitter timeout.
 import { RelayClient, pair } from './relay-client.js';
@@ -131,6 +131,7 @@ async function agentsView() {
   try {
     const agents = (await client.getJson('/api/agents?namespace=' + NAMESPACE))
         .filter((a) => (a.status ?? 'ACTIVE') === 'ACTIVE')
+        .map((a) => ({ id: a.id, name: a.definition.name, description: a.definition.description }))
         .sort((a, b) => a.name.localeCompare(b.name));
     if (!agents.length) main.append(el('p', { class: 'error' }, 'Keine aktiven Agenten.'));
     for (const agent of agents) {
@@ -161,13 +162,12 @@ async function sessionsView(agent) {
   try {
     const sessions = (await client.getJson('/api/sessions?namespace=' + NAMESPACE
         + '&userId=' + encodeURIComponent(store.userId) + '&agentId=' + agent.id))
-        .filter((s) => (s.status ?? 'ACTIVE') === 'ACTIVE')
-        .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
+        .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
     for (const session of sessions) {
       main.append(el('div', {
         class: 'card tappable',
         onclick: () => sessionView(agent, session),
-      }, el('h3', {}, session.title ?? 'Session vom ' + (session.startedAt ?? '?').slice(0, 16)),
+      }, el('h3', {}, session.title ?? 'Session vom ' + (session.createdAt ?? '?').slice(0, 16)),
          el('p', {}, session.id)));
     }
   } catch (e) {
@@ -206,15 +206,13 @@ async function sessionView(agent, session) {
 
   // History first — bubbles plus, per turn, which tools ran.
   try {
-    for (const m of await client.getJson(`/api/sessions/${session.id}/history`)) {
-      if (m.type === 'CHAT') {
-        if (m.senderType === 'USER') addBubble('user', m.content ?? '');
-        else addAgentBubble(m.content ?? '');
-      } else if (m.type === 'TOOL_CALL') {
-        try {
-          const names = JSON.parse(m.content).toolCalls?.map((c) => c.name) ?? [];
-          if (names.length) addBubble('tool', '⚙ ' + names.join(', '));
-        } catch { /* unreadable tool payload — skip the row */ }
+    for (const { message: m } of await client.getJson(`/api/sessions/${session.id}/history`)) {
+      const text = (m.content ?? []).filter((p) => p.kind === 'text').map((p) => p.text).join('');
+      if (m.type === 'USER' && text) addBubble('user', text);
+      else if (m.type === 'ASSISTANT' && text) addAgentBubble(text);
+      else if (m.type === 'TOOL_CALL') {
+        const names = (m.toolCalls ?? []).map((c) => c.toolName);
+        if (names.length) addBubble('tool', '⚙ ' + names.join(', '));
       }
     }
   } catch (e) {
@@ -227,8 +225,9 @@ async function sessionView(agent, session) {
     if (approvals.querySelector(`[data-call="${callId}"]`)) return;
     const answer = async (approved, scope) => {
       try {
-        await client.postJson(`/api/sessions/${session.id}/approvals/`
-            + encodeURIComponent(callId) + `?approved=${approved}&scope=${scope}`);
+        await client.postJson(`/api/sessions/${session.id}/interruptions/`
+            + encodeURIComponent(callId) + '/answer',
+            approved && scope === 'session' ? { approved, remember: true } : { approved });
       } catch (e) {
         addBubble('tool', e.message);
       }
@@ -247,10 +246,10 @@ async function sessionView(agent, session) {
   };
   const refreshApprovals = async () => {
     try {
-      for (const a of await client.getJson(`/api/sessions/${session.id}/approvals`)) {
-        const call = JSON.parse(a.content ?? '{}');
-        renderApproval(a.callId, a.toolName ?? call.name,
-            call.arguments ? JSON.stringify(call.arguments, null, 2) : null);
+      for (const i of await client.getJson(`/api/sessions/${session.id}/interruptions`)) {
+        if (i.kind !== 'tool_approval') continue;
+        renderApproval(i.call.callId, i.call.toolName,
+            i.call.arguments ? JSON.stringify(i.call.arguments, null, 2) : null);
       }
     } catch { /* older server without the endpoint */ }
   };
@@ -304,16 +303,19 @@ async function sessionView(agent, session) {
         else addBubble('tool', line);
         break;
       }
-      case 'approval_requested':
-        // The server puts the call id in `text`; arguments ride along raw.
-        renderApproval(ev.text, ev.toolName,
-            ev.arguments ? JSON.stringify(ev.arguments, null, 2) : (ev.argsJson ?? null));
+      case 'interruption_requested': {
+        const { kind, call } = ev.interruption;
+        if (kind === 'tool_approval') {
+          renderApproval(call.callId, call.toolName,
+              call.arguments ? JSON.stringify(call.arguments, null, 2) : null);
+        }
         break;
+      }
       case 'done': {
         // Tokens streamed in as plain text; now render the whole turn as
-        // Markdown. Prefer the server's finalText, else the accumulated tokens.
-        const finalText = (ev.finalText != null && ev.finalText !== '')
-            ? ev.finalText : (streaming ? streaming.textContent : '');
+        // Markdown. Prefer the server's answer text, else the accumulated tokens.
+        const finalText = (ev.text != null && ev.text !== '')
+            ? ev.text : (streaming ? streaming.textContent : '');
         if (streaming) {
           streaming.classList.remove('streaming');
           renderAgentMd(streaming, finalText);
@@ -324,7 +326,7 @@ async function sessionView(agent, session) {
         break;
       }
       case 'error':
-        addBubble('tool', '✗ ' + (ev.error ?? 'Fehler'));
+        addBubble('tool', '✗ ' + (ev.text ?? 'Fehler'));
         streaming = null;
         break;
     }
@@ -337,7 +339,7 @@ async function sessionView(agent, session) {
       attachCtrl = new AbortController();
       try {
         await client.sse('GET',
-            `/api/sessions/${session.id}/stream?afterSeq=${store.cursor(session.id)}`,
+            `/api/sessions/${session.id}/stream?lastSeq=${store.cursor(session.id)}`,
             { onEvent, signal: attachCtrl.signal });
       } catch (e) {
         if (left || e.name === 'AbortError') return;

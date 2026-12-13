@@ -55,30 +55,31 @@ export async function ensureVsCodeAgent(client: MindconnectClient): Promise<void
   const agents = await client.listAgents();
   const existing = agents.find((a) => a.name === VSCODE_AGENT);
   if (existing) {
-    const definition = await client.agentDefinition(existing.id);
-    const tools = definition.tools ?? [];
+    const agent = await client.agentDefinition(existing.id);
+    const tools = agent.definition.tools ?? [];
     const missing = VSCODE_TOOLS.filter((name) => !tools.some((t) => t.name === name));
-    if (missing.length) await client.updateTools(existing.id, [...tools, ...missing.map(binding)]);
+    if (missing.length) {
+      await client.updateAgent(existing.id, { version: agent.version, definition: { tools: [...tools, ...missing.map(binding)] } });
+    }
     return;
   }
 
   const template = agents.find((a) => a.name === TEMPLATE_AGENT);
   if (!template) throw new Error(`The server has no ${TEMPLATE_AGENT} agent to base ${VSCODE_AGENT} on.`);
-  const source = await client.agentDefinition(template.id);
   const copy = await client.copyAgent(template.id);
+  const tools = (copy.definition.tools ?? []).filter((t) => !REPLACED_TOOLS.has(t.name));
   await client.updateAgent(copy.id, {
-    name: VSCODE_AGENT,
-    description: "Works in the user's VS Code: reads the project, proposes changes as diffs the user accepts or rejects.",
-    systemPrompt: (source.systemPrompt ?? "") + PROMPT_ADDENDUM,
+    version: copy.version,
+    definition: {
+      name: VSCODE_AGENT,
+      description: "Works in the user's VS Code: reads the project, proposes changes as diffs the user accepts or rejects.",
+      instructions: (copy.definition.instructions ?? "") + PROMPT_ADDENDUM,
+      tools: [...tools, ...VSCODE_TOOLS.map(binding)],
+    },
   });
-  const tools = (source.tools ?? [])
-    .filter((t) => !REPLACED_TOOLS.has(t.name))
-    // Tool ids are per agent — the copy gets fresh ones.
-    .map(({ id: _id, ...rest }) => rest);
-  await client.updateTools(copy.id, [...tools, ...VSCODE_TOOLS.map(binding)]);
 }
 
 function binding(name: string): AgentToolBinding {
   // No approval dialog: reviewing the diff is the approval.
-  return { name, enabled: true, deferred: false, needsApproval: false };
+  return { name, deferred: false, metadata: { needsApproval: false } };
 }

@@ -385,7 +385,7 @@ public class ChatApp extends Application {
             try {
                 List<UiNode> entries = new ArrayList<>();
                 for (ApiClient.HistoryEntry entry : api().history(sessionId)) {
-                    if ("CHAT".equals(entry.type())) {
+                    if (entry.toolNames().isEmpty()) {
                         boolean user = "USER".equals(entry.senderType());
                         entries.add(bubble(nextId("msg"), user ? "You" : agentName(),
                                 entry.content(), user));
@@ -439,9 +439,8 @@ public class ChatApp extends Application {
                         default -> "✓ allowed once";
                     }));
                 }
-                // The turn never ended; it continues on the stream it started
-                // on. If that is not this window's stream — the client was
-                // restarted meanwhile — follow the session instead.
+                // A turn that waited ended its own stream; it continues on the
+                // session's stream, so follow the session.
                 if (!turnRunning.get()) watchSession(sessionId);
             } catch (Exception e) {
                 if (row != null) replaceRow(row, toolLine(row, "✗ " + e.getMessage()));
@@ -562,11 +561,12 @@ public class ChatApp extends Application {
                                 replaceRow(row[0], toolLine(row[0], mark + f.toolName() + duration));
                             }
                         }
-                        case "approval_requested" -> {
-                            // The server puts the call id in the generic text field.
+                        case "interruption_requested" -> {
+                            if (f.approval() == null) return;
                             String id = nextId("appr");
-                            approvalRows.put(f.text(), id);
-                            appendRow(approvalCard(id, f.text(), f.toolName(), f.argsJson()));
+                            approvalRows.put(f.approval().callId(), id);
+                            appendRow(approvalCard(id, f.approval().callId(), f.approval().toolName(),
+                                    f.approval().argsJson()));
                         }
                         case "sub_agent_started" -> {
                             String id = nextId("sub");
@@ -581,8 +581,8 @@ public class ChatApp extends Application {
                             }
                         }
                         case "done" -> {
-                            String finalText = f.finalText() != null && !f.finalText().isBlank()
-                                    ? f.finalText() : answer.toString();
+                            String finalText = f.text() != null && !f.text().isBlank()
+                                    ? f.text() : answer.toString();
                             if (!botShown[0]) {
                                 botShown[0] = true;
                                 appendRow(bubble(botBubbleId, agentName(), finalText, false));
@@ -594,9 +594,9 @@ public class ChatApp extends Application {
                             if (!botShown[0]) {
                                 botShown[0] = true;
                                 appendRow(bubble(botBubbleId, agentName(),
-                                        "Something went wrong: " + f.error(), false));
+                                        "Something went wrong: " + f.text(), false));
                             } else {
-                                paintBot(botBubbleId, "Something went wrong: " + f.error());
+                                paintBot(botBubbleId, "Something went wrong: " + f.text());
                             }
                         }
                         default -> { /* internals the end user does not need */ }
@@ -685,14 +685,16 @@ public class ChatApp extends Application {
                                     }
                                     case "tool_call_started" ->
                                             appendRow(toolLine(nextId("tool"), "⚙ " + f.toolName() + " …"));
-                                    case "approval_requested" -> {
+                                    case "interruption_requested" -> {
+                                        if (f.approval() == null) return;
                                         String id = nextId("appr");
-                                        approvalRows.put(f.text(), id);
-                                        appendRow(approvalCard(id, f.text(), f.toolName(), f.argsJson()));
+                                        approvalRows.put(f.approval().callId(), id);
+                                        appendRow(approvalCard(id, f.approval().callId(), f.approval().toolName(),
+                                                f.approval().argsJson()));
                                     }
                                     case "done", "error" -> {
-                                        String finalText = f.finalText() != null && !f.finalText().isBlank()
-                                                ? f.finalText() : answer.toString();
+                                        String finalText = f.text() != null && !f.text().isBlank()
+                                                ? f.text() : answer.toString();
                                         if (!shown[0] && !finalText.isBlank()) {
                                             appendRow(bubble(bubbleId, agentName(), finalText, false));
                                         } else if (shown[0]) {

@@ -31,7 +31,7 @@
             <version>${firebase-admin.version}</version>
         </dependency>
         <!-- Only the push watcher needs JSON: it parses session-stream frames
-             to spot approval_requested / done. Version comes from the parent's
+             to spot interruption_requested / done. Version comes from the parent's
              Spring BOM, same as mc-agent-chat's ApiClient. -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

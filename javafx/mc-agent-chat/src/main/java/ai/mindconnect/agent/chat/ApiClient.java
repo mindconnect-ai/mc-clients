@@ -31,7 +31,7 @@ public final class ApiClient {
 
     public record Agent(String id, String name, String description, String welcomeMessage) {}
 
-    public record Session(String id, String title, String startedAt) {}
+    public record Session(String id, String title, String createdAt) {}
 
     public record HistoryMessage(String senderType, String content) {}
 
@@ -41,22 +41,20 @@ public final class ApiClient {
 
     /**
      * One SSE frame of a running turn — only the fields the chat shows.
-     *
-     * <p>On an {@code approval_requested} frame the server puts the call id in
-     * {@code text}: the frame record has no component of its own for it, and
-     * the id is what answering the question needs.
+     * {@code approval} is the question of an {@code interruption_requested}
+     * frame that asks for a tool approval.
      */
     public record Frame(String type, String text, String toolName, String agentName,
-                        String finalText, String error, Long durationMs,
-                        String argsJson, Frame inner) {}
+                        String error, Long durationMs,
+                        String argsJson, Frame inner, Approval approval) {}
 
-    /** An open approval question: a tool call parked until a human decides. */
+    /** An open approval question: a tool call parked until a human decides; its id is the call's. */
     public record Approval(String callId, String toolName, String argsJson) {}
 
     /**
      * The first frame of a session stream. {@code liveTurnId} is null when the
      * session is idle; a {@code firstBufferedSeq} beyond the requested
-     * {@code afterSeq + 1} means events were evicted before we came back.
+     * {@code lastSeq + 1} means events were evicted before we came back.
      */
     public record Attached(long firstBufferedSeq, long latestSeq,
                            String liveTurnId, Integer liveRun) {}
@@ -85,8 +83,9 @@ public final class ApiClient {
         List<Agent> result = new ArrayList<>();
         for (JsonNode a : agents) {
             if (!"ACTIVE".equals(a.path("status").asText("ACTIVE"))) continue;
-            result.add(new Agent(a.path("id").asText(), a.path("name").asText(),
-                    a.path("description").asText(""),
+            JsonNode definition = a.path("definition");
+            result.add(new Agent(a.path("id").asText(), definition.path("name").asText(),
+                    definition.path("description").asText(""),
                     a.path("welcomeMessage").isNull() ? null : a.path("welcomeMessage").asText()));
         }
         result.sort((x, y) -> x.name().compareToIgnoreCase(y.name()));
@@ -99,13 +98,12 @@ public final class ApiClient {
                 + "&agentId=" + agentId);
         List<Session> result = new ArrayList<>();
         for (JsonNode s : sessions) {
-            if (!"ACTIVE".equals(s.path("status").asText("ACTIVE"))) continue;
             result.add(new Session(s.path("id").asText(),
                     s.path("title").isNull() ? null : s.path("title").asText(),
-                    s.path("startedAt").asText("")));
+                    s.path("createdAt").asText("")));
         }
         // newest first
-        result.sort((x, y) -> y.startedAt().compareTo(x.startedAt()));
+        result.sort((x, y) -> y.createdAt().compareTo(x.createdAt()));
         return result;
     }
 
@@ -119,26 +117,26 @@ public final class ApiClient {
                 HttpResponse.BodyHandlers.ofString());
         expect2xx(response, "create session");
         JsonNode s = mapper.readTree(response.body());
-        return new Session(s.path("id").asText(), null, s.path("startedAt").asText(""));
+        return new Session(s.path("id").asText(), null, s.path("createdAt").asText(""));
     }
 
     /** Chat bubbles plus, per turn, which tools ran — results stay server-side. */
     public List<HistoryEntry> history(String sessionId) throws IOException, InterruptedException {
         JsonNode messages = getJson("/api/sessions/" + sessionId + "/history");
         List<HistoryEntry> result = new ArrayList<>();
-        for (JsonNode m : messages) {
+        for (JsonNode entry : messages) {
+            JsonNode m = entry.path("message");
             String type = m.path("type").asText();
-            if ("CHAT".equals(type)) {
-                result.add(new HistoryEntry(m.path("senderType").asText(), type,
-                        m.path("content").asText(""), List.of()));
+            if ("USER".equals(type) || "ASSISTANT".equals(type)) {
+                StringBuilder text = new StringBuilder();
+                for (JsonNode part : m.path("content")) {
+                    if ("text".equals(part.path("kind").asText())) text.append(part.path("text").asText(""));
+                }
+                if (!text.isEmpty()) result.add(new HistoryEntry(type, type, text.toString(), List.of()));
             } else if ("TOOL_CALL".equals(type)) {
                 List<String> names = new ArrayList<>();
-                try {
-                    for (JsonNode call : mapper.readTree(m.path("content").asText("")).path("toolCalls")) {
-                        names.add(call.path("name").asText());
-                    }
-                } catch (Exception ignored) {
-                    // unreadable tool payload — skip the row rather than fail the view
+                for (JsonNode call : m.path("toolCalls")) {
+                    names.add(call.path("toolName").asText());
                 }
                 if (!names.isEmpty()) result.add(new HistoryEntry(null, type, null, names));
             }
@@ -180,11 +178,19 @@ public final class ApiClient {
                 frame.path("text").isNull() ? null : frame.path("text").asText(),
                 frame.path("toolName").isNull() ? null : frame.path("toolName").asText(),
                 frame.path("agentName").isNull() ? null : frame.path("agentName").asText(),
-                frame.path("finalText").isNull() ? null : frame.path("finalText").asText(),
                 frame.path("error").isNull() ? null : frame.path("error").asText(),
                 frame.path("durationMs").isNumber() ? frame.path("durationMs").asLong() : null,
                 frame.path("arguments").isObject() ? frame.path("arguments").toPrettyString() : null,
-                frame.path("inner").isObject() ? parseFrame(frame.path("inner")) : null);
+                frame.path("inner").isObject() ? parseFrame(frame.path("inner")) : null,
+                approvalOf(frame.path("interruption")));
+    }
+
+    /** The interruption as an approval card, or null for none or a question of another kind. */
+    private static Approval approvalOf(JsonNode interruption) {
+        if (!"tool_approval".equals(interruption.path("kind").asText())) return null;
+        JsonNode call = interruption.path("call");
+        return new Approval(call.path("callId").asText(), call.path("toolName").asText("?"),
+                call.path("arguments").isObject() ? call.path("arguments").toPrettyString() : null);
     }
 
     // ── Approvals ───────────────────────────────────────────────────────────
@@ -196,31 +202,29 @@ public final class ApiClient {
      */
     public List<Approval> openApprovals(String sessionId) throws IOException, InterruptedException {
         List<Approval> open = new ArrayList<>();
-        for (JsonNode a : getJson("/api/sessions/" + sessionId + "/approvals")) {
-            // The store keeps the raw call message; the card wants its two parts.
-            JsonNode call = mapper.readTree(a.path("content").asText("{}"));
-            open.add(new Approval(
-                    a.path("callId").asText(),
-                    a.path("toolName").asText(call.path("name").asText("?")),
-                    call.path("arguments").isMissingNode() ? null
-                            : call.path("arguments").toPrettyString()));
+        for (JsonNode interruption : getJson("/api/sessions/" + sessionId + "/interruptions")) {
+            Approval approval = approvalOf(interruption);
+            if (approval != null) open.add(approval);
         }
         return open;
     }
 
     /**
      * Delivers the human's decision. {@code scope} is {@code once} or
-     * {@code session}. A 404 means the card was stale — its task is gone — so
-     * it is reported as such rather than as a failure to answer.
+     * {@code session}. A 404 means the card was stale — nothing waits under
+     * that id any more — so it is reported as such rather than as a failure to answer.
      */
     public void answerApproval(String sessionId, String callId, boolean approved, String scope)
             throws IOException, InterruptedException {
-        String path = "/api/sessions/" + sessionId + "/approvals/"
-                + URLEncoder.encode(callId, StandardCharsets.UTF_8)
-                + "?approved=" + approved + "&scope=" + scope;
+        String path = "/api/sessions/" + sessionId + "/interruptions/"
+                + URLEncoder.encode(callId, StandardCharsets.UTF_8) + "/answer";
+        String body = mapper.writeValueAsString(approved && "session".equals(scope)
+                ? java.util.Map.of("approved", true, "remember", true)
+                : java.util.Map.of("approved", approved));
         HttpResponse<String> response = http.send(
                 HttpRequest.newBuilder(URI.create(base + path))
-                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                 HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() == 404) {
             throw new IOException("This request is no longer open — the agent has moved on.");
@@ -233,17 +237,17 @@ public final class ApiClient {
     /**
      * Attaches to the session's event stream and blocks until it ends,
      * delivering the opening {@link Attached} frame and then every event after
-     * {@code afterSeq}. Call it from a background thread.
+     * {@code lastSeq}. Call it from a background thread.
      *
      * @return false when the server does not know this endpoint — a build from
      *         before the session stream existed. Everything else still works
      *         there, so this is a fact to live with, not an error.
      */
-    public boolean attach(String sessionId, long afterSeq,
+    public boolean attach(String sessionId, long lastSeq,
                           Consumer<Attached> onAttached, Consumer<StreamFrame> onFrame)
             throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(
-                        URI.create(base + "/api/sessions/" + sessionId + "/stream?afterSeq=" + afterSeq))
+                        URI.create(base + "/api/sessions/" + sessionId + "/stream?lastSeq=" + lastSeq))
                 .header("Accept", "text/event-stream")
                 .build();
         HttpResponse<java.io.InputStream> response =
