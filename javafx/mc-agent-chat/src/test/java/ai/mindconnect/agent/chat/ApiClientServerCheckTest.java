@@ -1,5 +1,6 @@
 package ai.mindconnect.agent.chat;
 
+import ai.mindconnect.agent.chat.ApiClient.ServerVersion;
 import ai.mindconnect.agent.chat.ApiClient.UnsupportedServerException;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -9,39 +10,51 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * What the chat makes of the first answer of a server: one it can talk to,
- * one from before the API changed, one behind a sign-in, none at all.
+ * What the chat makes of a server's answer to {@code GET /api/version}: one
+ * it can talk to, one from before 0.9 (with and without sign-in), one that
+ * is ahead of it, none at all.
  */
 class ApiClientServerCheckTest {
 
-    /** The agent list as a server up to 0.8.4 answers it. */
-    private static final String OLD = """
-            [{"id": "a1", "name": "Poet", "description": "Writes poems", "status": "ACTIVE"}]
-            """;
-    /** The agent list as the servers after 0.8.4 answer it. */
-    private static final String NEW = """
-            [{"id": "a1", "definition": {"name": "Poet", "description": "Writes poems"}, "status": "ACTIVE"}]
-            """;
+    private static final String VERSION = "/api/version";
+    private static final String AGENTS = "/api/agents";
+    private static final String TOO_OLD = "This server is older than MindConnect 0.9. "
+            + "This client needs 0.9 or newer. "
+            + "The clients that work with this server are version 1.5.0:";
+    private static final String OLD_CLIENT = "https://github.com/mindconnect-ai/mc-clients/releases/tag/v1.5.0";
 
     private HttpServer server;
-    private volatile int status = 200;
-    private volatile String body = "[]";
+    /** Path → what is answered there; a path nobody put answers 404, as a server before 0.9 does. */
+    private final Map<String, Answer> answers = new ConcurrentHashMap<>();
+    private final List<String> asked = new CopyOnWriteArrayList<>();
+
+    private record Answer(int status, String body) {}
 
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/agents", exchange -> {
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            asked.add(path);
+            Answer answer = answers.getOrDefault(path, new Answer(404, ""));
+            byte[] bytes = answer.body().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(answer.status(), bytes.length == 0 ? -1 : bytes.length);
             if (bytes.length > 0) exchange.getResponseBody().write(bytes);
             exchange.close();
         });
         server.start();
+        answers.put(AGENTS, new Answer(200, """
+                [{"id": "a1", "definition": {"name": "Poet", "description": "Writes poems"}, "status": "ACTIVE"}]
+                """));
     }
 
     @AfterEach
@@ -54,32 +67,56 @@ class ApiClientServerCheckTest {
     }
 
     @Test
-    void aServerAfterTheChangeIsTalkedTo() throws Exception {
-        body = NEW;
+    void aServerThatSpeaksThisApiTellsItsVersionAndIsTalkedTo() throws Exception {
+        answers.put(VERSION, new Answer(200, "{\"version\": \"0.9.0\", \"api\": 2}"));
 
+        assertThat(client().serverVersion()).isEqualTo(new ServerVersion("0.9.0", 2));
+        asked.clear();
         assertThat(client().listAgents()).singleElement()
                 .satisfies(agent -> assertThat(agent.name()).isEqualTo("Poet"));
+        assertThat(asked).as("the version is asked before the agents").containsExactly(VERSION, AGENTS);
     }
 
     @Test
-    void anOldServerIsRefusedWithTheClientThatWorksWithIt() {
-        body = OLD;
+    void aServerWithoutTheAddressIsOneBefore09AndIsNotAskedFurther() {
+        assertThatThrownBy(() -> client().listAgents())
+                .isInstanceOfSatisfying(UnsupportedServerException.class, refused -> {
+                    assertThat(refused).hasMessage(TOO_OLD);
+                    assertThat(refused.link()).isEqualTo(OLD_CLIENT);
+                });
+        assertThat(asked).containsExactly(VERSION);
+    }
+
+    @Test
+    void anOldServerBehindASignInIsOneBefore09Too() {
+        // What 0.8.4 answers to any /api address asked without credentials.
+        answers.put(VERSION, new Answer(401, ""));
 
         assertThatThrownBy(() -> client().listAgents())
                 .isInstanceOfSatisfying(UnsupportedServerException.class, refused -> {
-                    assertThat(refused).hasMessage("This server is MindConnect 0.8.4 or older. "
-                            + "This client needs a newer server. "
-                            + "The clients that work with this server are version 1.5.0:");
-                    assertThat(refused.link())
-                            .isEqualTo("https://github.com/mindconnect-ai/mc-clients/releases/tag/v1.5.0");
+                    assertThat(refused).hasMessage(TOO_OLD);
+                    assertThat(refused.link()).isEqualTo(OLD_CLIENT);
                 });
     }
 
     @Test
-    void aServerBehindASignInIsNotTakenForAnOldOne() {
+    void aServerAheadOfThisClientSaysTheClientIsTheOldOne() {
+        answers.put(VERSION, new Answer(200, "{\"version\": \"1.2.0\", \"api\": 3}"));
+
+        assertThatThrownBy(() -> client().listAgents())
+                .isInstanceOfSatisfying(UnsupportedServerException.class, refused -> {
+                    assertThat(refused).hasMessage("This server is MindConnect 1.2.0 and speaks a newer "
+                            + "API than this client. Update the client:");
+                    assertThat(refused.link())
+                            .isEqualTo("https://github.com/mindconnect-ai/mc-clients/releases/latest");
+                });
+    }
+
+    @Test
+    void theSignInOfAServerItCouldOtherwiseTalkToIsNamed() {
+        answers.put(VERSION, new Answer(200, "{\"version\": \"0.9.0\", \"api\": 2}"));
         for (int refusal : new int[] {401, 403}) {
-            status = refusal;
-            body = "";
+            answers.put(AGENTS, new Answer(refusal, ""));
 
             assertThatThrownBy(() -> client().listAgents())
                     .isInstanceOfSatisfying(UnsupportedServerException.class, refused -> {
@@ -87,11 +124,6 @@ class ApiClientServerCheckTest {
                         assertThat(refused.link()).isNull();
                     });
         }
-    }
-
-    @Test
-    void aServerWithoutAgentsPasses() throws Exception {
-        assertThat(client().listAgents()).isEmpty();
     }
 
     @Test
@@ -105,12 +137,14 @@ class ApiClientServerCheckTest {
     }
 
     @Test
-    void aServerThatFailsIsNotTakenForAnOldOne() {
-        status = 500;
-        body = "";
+    void aFailingServerOrSomethingElseIsNotTakenForAnOldOne() {
+        for (Answer answer : List.of(new Answer(500, ""), new Answer(200, "<html>a proxy</html>"),
+                new Answer(200, "{}"))) {
+            answers.put(VERSION, answer);
 
-        assertThatThrownBy(() -> client().listAgents())
-                .isInstanceOf(IOException.class)
-                .isNotInstanceOf(UnsupportedServerException.class);
+            assertThatThrownBy(() -> client().listAgents())
+                    .isInstanceOf(IOException.class)
+                    .isNotInstanceOf(UnsupportedServerException.class);
+        }
     }
 }

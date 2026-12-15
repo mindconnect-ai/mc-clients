@@ -96,17 +96,69 @@ public final class ApiClient {
         }
     }
 
+    /** What a server says of itself: its build version and the number of the REST API it speaks. */
+    public record ServerVersion(String version, int api) {}
+
+    /** The number of the REST API this client speaks; see {@link #serverVersion()}. */
+    static final int API = 2;
+
     /**
-     * The active agents. This is the first thing asked of a server, so it is
-     * also where a server this client cannot talk to is told apart — see
-     * {@link #supported}.
+     * Asks the server who it is — {@code GET /api/version}, which every
+     * server from 0.9 on answers to anybody, signed in or not — and refuses
+     * one this client cannot talk to, with the reason.
+     *
+     * <p>A server before 0.9 has no such address: without sign-in it answers
+     * 404, with sign-in 401 like every {@code /api} address asked without
+     * credentials. A server from 0.9 on never answers 401 there, so both mean
+     * "older than 0.9". The {@code api} number rises only when the REST API
+     * breaks; a higher one than {@link #API} means this client is the old one.
+     */
+    public ServerVersion serverVersion() throws IOException, InterruptedException {
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/version"))
+                        .header("Accept", "application/json").build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() == 404 || response.statusCode() == 401) throw tooOld();
+        expect2xx(response, "/api/version");
+        JsonNode answer = mapper.readTree(response.body());
+        if (!answer.path("api").isInt()) {
+            throw new IOException("Not a MindConnect server's answer for /api/version");
+        }
+        ServerVersion server = new ServerVersion(answer.path("version").asText("?"), answer.path("api").asInt());
+        if (server.api() < API) throw tooOld();
+        if (server.api() > API) {
+            throw new UnsupportedServerException("This server is MindConnect " + server.version()
+                    + " and speaks a newer API than this client. Update the client:",
+                    ServerReleases.NEWEST_CLIENT_URL);
+        }
+        return server;
+    }
+
+    private static UnsupportedServerException tooOld() {
+        return new UnsupportedServerException("This server is older than MindConnect "
+                + ServerReleases.FIRST_SERVER + ". This client needs " + ServerReleases.FIRST_SERVER
+                + " or newer. The clients that work with this server are version "
+                + ServerReleases.CLIENT_FOR_OLD_SERVERS + ":",
+                ServerReleases.CLIENT_FOR_OLD_SERVERS_URL);
+    }
+
+    /**
+     * The active agents — after {@link #serverVersion()} has let the server
+     * pass: this is the first thing a chat asks of a server, so here is where
+     * one it cannot talk to is turned away.
      */
     public List<Agent> listAgents() throws IOException, InterruptedException {
+        serverVersion();
         String path = "/api/agents?namespace=" + NAMESPACE;
         HttpResponse<String> response = http.send(
                 HttpRequest.newBuilder(URI.create(base + path)).build(),
                 HttpResponse.BodyHandlers.ofString());
-        JsonNode agents = supported(response, path);
+        if (response.statusCode() == 401 || response.statusCode() == 403) {
+            throw new UnsupportedServerException(
+                    "This server asks for a sign-in, which this client cannot do.", null);
+        }
+        expect2xx(response, path);
+        JsonNode agents = mapper.readTree(response.body());
         List<Agent> result = new ArrayList<>();
         for (JsonNode a : agents) {
             if (!"ACTIVE".equals(a.path("status").asText("ACTIVE"))) continue;
@@ -314,31 +366,6 @@ public final class ApiClient {
         http.send(HttpRequest.newBuilder(URI.create(base + "/api/sessions/" + sessionId + "/chat"))
                         .DELETE().build(),
                 HttpResponse.BodyHandlers.discarding());
-    }
-
-    /**
-     * The agent list of a server this client can talk to; anything else is
-     * refused with the reason. The server names its version nowhere a client
-     * could read it without signing in, so an old one — up to 0.8.4 — is known
-     * by its agents: there name and description stand on the agent itself,
-     * since then under {@code definition}. A server without any agent cannot
-     * be told apart and passes; there is nothing to show wrongly then.
-     */
-    private JsonNode supported(HttpResponse<String> response, String path) throws IOException {
-        if (response.statusCode() == 401 || response.statusCode() == 403) {
-            throw new UnsupportedServerException(
-                    "This server asks for a sign-in, which this client cannot do.", null);
-        }
-        expect2xx(response, path);
-        JsonNode agents = mapper.readTree(response.body());
-        if (agents.isArray() && !agents.isEmpty() && !agents.get(0).path("definition").isObject()) {
-            throw new UnsupportedServerException("This server is MindConnect "
-                    + ServerReleases.LAST_OLD_SERVER + " or older. This client needs a newer server. "
-                    + "The clients that work with this server are version "
-                    + ServerReleases.CLIENT_FOR_OLD_SERVERS + ":",
-                    ServerReleases.CLIENT_FOR_OLD_SERVERS_URL);
-        }
-        return agents;
     }
 
     private JsonNode getJson(String path) throws IOException, InterruptedException {

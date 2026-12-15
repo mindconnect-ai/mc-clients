@@ -12,7 +12,7 @@ import * as releases from "./releases";
 export type ServerState =
   | { kind: "stopped" }
   | { kind: "starting"; detail: string }
-  | { kind: "running"; url: string; managed: false }
+  | { kind: "running"; url: string; managed: false; version: string }
   | { kind: "running"; url: string; managed: true; version?: string; dataDir: string; namespace: string }
   | { kind: "failed"; message: string };
 
@@ -117,8 +117,8 @@ export class ServerManager implements vscode.Disposable {
       if (config.get<string>("mode") === "external") {
         const url = config.get<string>("url") ?? "http://localhost:9090";
         this.set({ kind: "starting", detail: `connecting to ${url}` });
-        await new MindconnectClient(() => url).check();
-        this.set({ kind: "running", url, managed: false });
+        const server = await new MindconnectClient(() => url).check();
+        this.set({ kind: "running", url, managed: false, version: server.version });
         return url;
       }
       return await this.startManaged(config);
@@ -180,13 +180,14 @@ export class ServerManager implements vscode.Disposable {
     await this.waitUntilReady(url, child);
     // A version from before the API changed (mindconnect.server.version names one):
     // it answers, but the chat could not talk to it. Stopped again and said so.
-    await new MindconnectClient(() => url).check().catch((e) => {
+    const server = await new MindconnectClient(() => url).check().catch((e) => {
       child.kill("SIGTERM");
       throw e;
     });
     this.log.info(`Server ready at ${url}`);
     // mindconnect.data.base-dir defaults to ./data, relative to the working directory.
-    this.set({ kind: "running", url, managed: true, version, dataDir: path.join(home, "data"), namespace: env.MC_NAMESPACE || "local" });
+    // A local jar has no release version to its name; the server says its own.
+    this.set({ kind: "running", url, managed: true, version: version ?? server.version, dataDir: path.join(home, "data"), namespace: env.MC_NAMESPACE || "local" });
     return url;
   }
 
@@ -305,7 +306,7 @@ export class ServerManager implements vscode.Disposable {
         break;
       case "running":
         this.status.text = "$(pass-filled) MindConnect";
-        this.status.tooltip = s.managed ? `MindConnect ${s.version ?? "local build"} at ${s.url}` : `MindConnect at ${s.url} (external)`;
+        this.status.tooltip = s.managed ? `MindConnect ${s.version ?? "local build"} at ${s.url}` : `MindConnect ${s.version} at ${s.url} (external)`;
         this.status.backgroundColor = undefined;
         break;
       case "failed":

@@ -67,13 +67,17 @@ public final class ServerReleases {
 
     /**
      * The last server release that speaks the old REST API. The chat of these
-     * clients talks to the servers after it only.
+     * clients talks to the servers after it only — from {@link #FIRST_SERVER} on.
      */
     public static final String LAST_OLD_SERVER = "0.8.4";
+    public static final String FIRST_SERVER = "0.9";
     /** The last release of these clients that talks to the servers up to {@link #LAST_OLD_SERVER}. */
     public static final String CLIENT_FOR_OLD_SERVERS = "1.5.0";
     public static final String CLIENT_FOR_OLD_SERVERS_URL =
             "https://github.com/mindconnect-ai/mc-clients/releases/tag/v" + CLIENT_FOR_OLD_SERVERS;
+    /** Where the newest release of these clients is. */
+    public static final String NEWEST_CLIENT_URL =
+            "https://github.com/mindconnect-ai/mc-clients/releases/latest";
 
     /**
      * The tag {@code main}'s snapshot is published under. Every other branch

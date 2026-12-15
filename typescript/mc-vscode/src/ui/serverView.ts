@@ -126,7 +126,7 @@ export class ServerView implements vscode.WebviewViewProvider, vscode.Disposable
     };
     const s = this.server.state;
     const status =
-      s.kind === "running" ? `Running at ${s.url}${s.managed ? ` · ${s.version ?? "local jar"}` : " · external"}`
+      s.kind === "running" ? `Running at ${s.url} · ${s.version ?? "local jar"}${s.managed ? "" : " · external"}`
       : s.kind === "starting" ? `Starting — ${s.detail} …`
       : s.kind === "failed" ? `Failed — ${s.message}`
       : "Stopped";

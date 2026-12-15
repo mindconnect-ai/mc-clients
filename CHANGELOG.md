@@ -38,13 +38,16 @@ evergreen download and installation instructions in
   directories, agents, tool approvals and the session stream use the server's new names and addresses;
   an approval answered after the turn paused continues from the session stream. Servers before 0.9 are
   no longer supported.
-- **Every client says so when the server is too old.** A server up to 0.8.4
-  speaks the old API. Instead of empty lists, the chat, the phone client and
-  the VS Code extension now show that the server is 0.8.4 or older, that they
-  need a newer one, and a link to the clients that work with it (1.5.0). The
-  launcher still installs and starts the old versions — their Admin UI works —
-  and says the same on its *Releases* tab. A server that asks for a sign-in is
-  named as such.
+- **Every client says so when it and the server do not fit.** The clients
+  ask the server for its version first (`GET /api/version`, new in 0.9,
+  answered without sign-in). A server older than 0.9 has no such address:
+  instead of empty lists, the chat, the phone client and the VS Code extension
+  show that the server is older than 0.9, that they need 0.9 or newer, and a
+  link to the clients that work with it (1.5.0). A server that is ahead of the
+  client says so the other way round, with a link to the newest clients. The
+  VS Code extension shows the server's version in its status. The launcher
+  still installs and starts the old versions — their Admin UI works — and says
+  on its *Releases* tab what they need.
 
 ### Fixed
 
