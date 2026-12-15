@@ -55,7 +55,15 @@ public final class ServerReleases {
 
     public static final String GROUP_PATH = "ai/mindconnect";
     public static final String APP = "mc-agent-admin-ui-app";
-    public static final String MAIN_CLASS = "ai.mindconnect.adminui.AdminUiApplication";
+
+    /**
+     * The class the server starts with, newest home first: it moved packages
+     * after 0.8.4. Only a start from {@code lib-<version>/} has to name it —
+     * an executable jar knows its own.
+     */
+    private static final List<String> MAIN_CLASSES = List.of(
+            "ai.mindconnect.agent.admin.AdminUiApplication",
+            "ai.mindconnect.adminui.AdminUiApplication");
 
     /**
      * The tag {@code main}'s snapshot is published under. Every other branch
@@ -544,6 +552,21 @@ public final class ServerReleases {
 
     public Path libDir(String version) {
         return home.dir().resolve("lib-" + version);
+    }
+
+    /**
+     * The main class of a version resolved into {@code lib-<version>/}: the
+     * one of {@link #MAIN_CLASSES} the app's jar there holds.
+     */
+    public String mainClass(String version) throws IOException {
+        Path app = libDir(version).resolve(APP + "-" + version + ".jar");
+        try (ZipFile zip = new ZipFile(app.toFile())) {
+            for (String name : MAIN_CLASSES) {
+                if (zip.getEntry(name.replace('.', '/') + ".class") != null) return name;
+            }
+        }
+        throw new IOException(app + " holds none of the main classes this launcher knows: "
+                + String.join(", ", MAIN_CLASSES));
     }
 
     /** True when this version can be started without touching the network. */

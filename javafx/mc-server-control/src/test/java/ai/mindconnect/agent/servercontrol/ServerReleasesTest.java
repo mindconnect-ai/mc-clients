@@ -163,6 +163,27 @@ class ServerReleasesTest {
         assertThat(dir).isEmptyDirectory();
     }
 
+    @Test
+    void aVersionResolvedIntoLibStartsWithTheMainClassItsJarHolds() throws Exception {
+        libJar("0.8.4", "ai/mindconnect/adminui/AdminUiApplication.class");
+        libJar("0.8.5", "ai/mindconnect/agent/admin/AdminUiApplication.class");
+        libJar("0.1.0", "some/Other.class");
+
+        assertThat(releases.mainClass("0.8.4")).isEqualTo("ai.mindconnect.adminui.AdminUiApplication");
+        assertThat(releases.mainClass("0.8.5")).isEqualTo("ai.mindconnect.agent.admin.AdminUiApplication");
+        assertThatThrownBy(() -> releases.mainClass("0.1.0"))
+                .isInstanceOf(IOException.class).hasMessageContaining("none of the main classes");
+    }
+
+    private void libJar(String version, String entry) throws IOException {
+        Path jar = Files.createDirectories(releases.libDir(version))
+                .resolve(ServerReleases.APP + "-" + version + ".jar");
+        try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry(entry));
+            zip.closeEntry();
+        }
+    }
+
     // ── what the stand-in answers ─────────────────────────────────────────
 
     /**

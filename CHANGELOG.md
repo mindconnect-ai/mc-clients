@@ -35,6 +35,16 @@ evergreen download and installation instructions in
   is called *Releases* now. An older launcher or extension does not find
   server releases newer than 0.8.4.
 
+### Fixed
+
+- **Chat and phone client: a message is no longer refused with HTTP 400.** Both
+  sent the message as bare text but called it JSON, which the server (since
+  0.5.0) reads as the form with attachments and rejects.
+- **Launcher: a server without an executable jar starts again with the server
+  after 0.8.4.** Such a version — a local Maven build, above all — is started
+  from its resolved classpath by naming the main class, and that class has
+  moved; the launcher now takes the one the version's jar holds.
+
 ## [1.5.0] - 2026-09-30
 
 ### Added

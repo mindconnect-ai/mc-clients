@@ -45,7 +45,7 @@ public final class ServerProcess {
         } else if (Files.isDirectory(repository.libDir(version))) {
             command.add("-cp");
             command.add(repository.libDir(version) + java.io.File.separator + "*");
-            command.add(ServerReleases.MAIN_CLASS);
+            command.add(repository.mainClass(version));
         } else {
             throw new IOException("Version " + version + " is not installed yet.");
         }
