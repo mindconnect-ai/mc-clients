@@ -360,7 +360,9 @@ async function sessionView(agent, session) {
     if (!message) return;
     input.value = '';
     addBubble('user', message);
-    client.request('POST', `/api/sessions/${session.id}/chat`, { body: message })
+    // The tunnel sends every body as JSON, so the message goes in the chat
+    // endpoint's JSON form; as bare text the server would refuse it.
+    client.request('POST', `/api/sessions/${session.id}/chat`, { body: JSON.stringify({ message }) })
         .catch((e) => addBubble('tool', '✗ ' + e.message));
   };
   // Enter sends; Shift+Enter (and Alt/Ctrl+Enter) inserts a newline.

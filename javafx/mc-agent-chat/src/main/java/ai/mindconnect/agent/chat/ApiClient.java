@@ -152,8 +152,10 @@ public final class ApiClient {
      */
     public void chat(String sessionId, String message, Consumer<Frame> onFrame)
             throws IOException, InterruptedException {
+        // The message is the body as it is: plain text. Called JSON, the server
+        // reads it as {message, parts} and refuses it.
         HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/api/sessions/" + sessionId + "/chat"))
-                .header("Content-Type", "application/json")
+                .header("Content-Type", "text/plain; charset=utf-8")
                 .header("Accept", "text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(message))
                 .build();
