@@ -18,10 +18,10 @@ interface Frame {
   arguments?: Record<string, unknown>;
   result?: string;
   durationMs?: number;
-  finalText?: string;
   error?: string;
   agentName?: string;
   inner?: Frame;
+  interruption?: { kind: string; call: { callId: string; toolName: string; arguments?: Record<string, unknown> } };
 }
 
 const style = `
@@ -226,7 +226,7 @@ function onFrame(f: Frame, fromSubAgent = false): void {
       card("sub:" + (f.agentName ?? ""), `↳ ${f.agentName ?? "sub-agent"}`, f.text);
       return;
     case "sub_agent_done":
-      settle("sub:" + (f.agentName ?? ""), true, f.finalText);
+      settle("sub:" + (f.agentName ?? ""), true, f.text);
       return;
     case "sub_agent_error":
       settle("sub:" + (f.agentName ?? ""), false, f.error);
@@ -234,7 +234,7 @@ function onFrame(f: Frame, fromSubAgent = false): void {
     case "sub_agent_event":
       if (f.inner) onFrame(f.inner, true);
       return;
-    case "approval_requested":
+    case "interruption_requested":
       approval(f);
       return;
     case "error":
@@ -248,15 +248,15 @@ function onFrame(f: Frame, fromSubAgent = false): void {
 }
 
 function approval(f: Frame): void {
-  const callId = f.text;
-  if (!callId) return;
+  if (f.interruption?.kind !== "tool_approval") return;
+  const { callId, toolName, arguments: args } = f.interruption.call;
   const box = $("div", "approval");
-  box.append($("div", "", `${f.toolName ?? "A tool"} asks for permission`));
-  if (f.arguments) box.append($("pre", "", JSON.stringify(f.arguments, null, 2)));
+  box.append($("div", "", `${toolName ?? "A tool"} asks for permission`));
+  if (args) box.append($("pre", "", JSON.stringify(args, null, 2)));
   const row = $("div", "row");
   const answer = (approved: boolean, scope: "once" | "session", label: string) => {
     vscode.postMessage({ type: "approval", callId, approved, scope });
-    box.replaceChildren($("div", "", `${f.toolName ?? "Tool"}: ${label}`));
+    box.replaceChildren($("div", "", `${toolName ?? "Tool"}: ${label}`));
   };
   const once = $<HTMLButtonElement>("button", "", "Allow once");
   once.addEventListener("click", () => answer(true, "once", "allowed once"));

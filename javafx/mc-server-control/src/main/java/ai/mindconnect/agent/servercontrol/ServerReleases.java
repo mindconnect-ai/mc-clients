@@ -13,12 +13,15 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,10 +35,15 @@ import java.util.regex.Pattern;
 
 /**
  * Which server builds exist, and how to get one onto disk. Three sources
- * feed the catalog: the releases on Maven Central; the rolling snapshot
- * pre-releases on GitHub — one channel per branch, {@code main}'s being the
- * development build proper; and the local Maven repository, where
- * {@code mvn install} in a server checkout leaves its builds.
+ * feed the catalog: the releases; the rolling snapshot pre-releases on
+ * GitHub — one channel per branch, {@code main}'s being the development
+ * build proper; and the local Maven repository, where {@code mvn install} in
+ * a server checkout leaves its builds.
+ *
+ * <p>A release's executable jar is an asset of its GitHub release
+ * {@code v<version>}. The releases up to 0.8.4 were published before that:
+ * their jar lies on Maven Central only, which is therefore still asked for
+ * the versions GitHub has no jar for.
  *
  * <p>Preferred delivery either way is the Spring Boot executable jar
  * (classifier {@code exec}). Releases published before that jar existed have
@@ -47,7 +55,29 @@ public final class ServerReleases {
 
     public static final String GROUP_PATH = "ai/mindconnect";
     public static final String APP = "mc-agent-admin-ui-app";
-    public static final String MAIN_CLASS = "ai.mindconnect.adminui.AdminUiApplication";
+
+    /**
+     * The class the server starts with, newest home first: it moved packages
+     * after 0.8.4. Only a start from {@code lib-<version>/} has to name it —
+     * an executable jar knows its own.
+     */
+    private static final List<String> MAIN_CLASSES = List.of(
+            "ai.mindconnect.agent.admin.AdminUiApplication",
+            "ai.mindconnect.adminui.AdminUiApplication");
+
+    /**
+     * The last server release that speaks the old REST API. The chat of these
+     * clients talks to the servers after it only — from {@link #FIRST_SERVER} on.
+     */
+    public static final String LAST_OLD_SERVER = "0.8.4";
+    public static final String FIRST_SERVER = "0.9";
+    /** The last release of these clients that talks to the servers up to {@link #LAST_OLD_SERVER}. */
+    public static final String CLIENT_FOR_OLD_SERVERS = "1.5.0";
+    public static final String CLIENT_FOR_OLD_SERVERS_URL =
+            "https://github.com/mindconnect-ai/mc-clients/releases/tag/v" + CLIENT_FOR_OLD_SERVERS;
+    /** Where the newest release of these clients is. */
+    public static final String NEWEST_CLIENT_URL =
+            "https://github.com/mindconnect-ai/mc-clients/releases/latest";
 
     /**
      * The tag {@code main}'s snapshot is published under. Every other branch
@@ -60,23 +90,27 @@ public final class ServerReleases {
     private static final String GITHUB_REPO = "mindconnect-ai/mindconnect";
 
     /**
-     * Where the snapshot channels are listed. The workflow publishes each
-     * branch's channel on its own, so two branches can finish at the same
-     * moment — an index file they both wrote would lose one of them; the
-     * Releases API has no such race. Unauthenticated calls get 60 per hour,
-     * ample for a launcher; when that runs out (403), or the API is otherwise
-     * unreachable, the catalog falls back to {@code main}'s channel alone.
+     * Where the releases and the snapshot channels are listed, with the
+     * assets each carries. The workflow publishes each branch's channel on
+     * its own, so two branches can finish at the same moment — an index file
+     * they both wrote would lose one of them; the Releases API has no such
+     * race. Unauthenticated calls get 60 per hour, ample for a launcher; when
+     * that runs out (403), or the API is otherwise unreachable, the catalog
+     * falls back to {@code main}'s channel and the versions Central lists.
      */
     private static final String RELEASES_API =
             "https://api.github.com/repos/" + GITHUB_REPO + "/releases?per_page=100";
 
     /**
-     * Base of every channel's assets: {@code <DOWNLOADS><tag>/…}. The assets
-     * carry the development version in their name, so the file on disk says
-     * which build it is — and the version to ask for stands in
+     * Base of every tag's assets: {@code <DOWNLOADS><tag>/…}. The assets
+     * carry the version in their name, so the file on disk says which build
+     * it is — for a snapshot channel the version to ask for stands in
      * {@code snapshot.txt}, one per channel.
      */
     private static final String DOWNLOADS = "https://github.com/" + GITHUB_REPO + "/releases/download/";
+
+    /** How long one answer of the Releases API serves the lists drawn from it. */
+    private static final Duration LISTING_AGE = Duration.ofMinutes(1);
 
     /**
      * The local Maven repository — what was built or fetched on this machine.
@@ -101,7 +135,7 @@ public final class ServerReleases {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Where a build comes from. */
-    public enum Source { CENTRAL, SNAPSHOT, LOCAL }
+    public enum Source { RELEASE, SNAPSHOT, LOCAL }
 
     /**
      * One installable server build.
@@ -112,10 +146,23 @@ public final class ServerReleases {
      *                    {@code file:} URI for the local repository — or null
      *                    when only Maven resolution reaches it
      * @param detail      what to show beside the state — commit and build time for a snapshot
-     * @param branch      the branch a snapshot was built from; null for a Central release
+     * @param branch      the branch a snapshot was built from; null for a release
      */
     public record ServerRelease(String version, Source source, String downloadUrl, String detail,
                                 String branch) {}
+
+    /**
+     * What the Releases API said: the snapshot channels, and the versions of
+     * the releases that carry their executable jar — both in the order
+     * listed, newest first.
+     */
+    private record Listing(List<String> snapshotTags, List<String> releasesWithJar, boolean answered,
+                           Instant at) {
+
+        static Listing unanswered() {
+            return new Listing(List.of(MAIN_SNAPSHOT_TAG), List.of(), false, Instant.now());
+        }
+    }
 
     /** What one channel's {@code snapshot.txt} says. */
     private record Snapshot(String tag, String version, String commit, String branch, String built) {
@@ -124,12 +171,12 @@ public final class ServerReleases {
             return MAIN_SNAPSHOT_TAG.equals(tag);
         }
 
-        ServerRelease toRelease() {
+        ServerRelease toRelease(String downloads) {
             String when = shortUtc(built);
             String detail = commit == null ? when
                     : when == null ? commit : commit + " · " + when;
             return new ServerRelease(version, Source.SNAPSHOT,
-                    DOWNLOADS + tag + "/" + APP + "-" + version + "-exec.jar", detail, branch);
+                    downloads + tag + "/" + execJarName(version), detail, branch);
         }
     }
 
@@ -149,35 +196,75 @@ public final class ServerReleases {
     private final Map<String, String> releaseNotes = new ConcurrentHashMap<>();
 
     private final ServerHome home;
+    private final String central;
+    private final String releasesApi;
+    private final String downloads;
+    private volatile Listing listing;
     private final HttpClient http = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
             .connectTimeout(TIMEOUT)
             .build();
 
     public ServerReleases(ServerHome home) {
+        this(home, CENTRAL, RELEASES_API, DOWNLOADS);
+    }
+
+    /** With the three addresses spelled out — for a test that stands in for them. */
+    ServerReleases(ServerHome home, String central, String releasesApi, String downloads) {
         this.home = home;
+        this.central = central;
+        this.releasesApi = releasesApi;
+        this.downloads = downloads;
     }
 
     /**
-     * Everything installable, snapshots first, then the Central releases, then
-     * the local builds — each group in its own order, see {@link #snapshots()},
-     * {@link #central()} and {@link #local()}.
+     * Everything installable, snapshots first, then the releases, then the
+     * local builds — each group in its own order, see {@link #snapshots()},
+     * {@link #releases()} and {@link #local()}.
      */
     public List<ServerRelease> catalog() throws IOException, InterruptedException {
         List<ServerRelease> catalog = new ArrayList<>(snapshots());
-        catalog.addAll(central());
+        catalog.addAll(releases());
         catalog.addAll(local());
         return catalog;
     }
 
-    /** The releases on Maven Central, newest first. */
-    public List<ServerRelease> central() throws IOException, InterruptedException {
+    /**
+     * The releases, newest first: those whose GitHub release carries the
+     * executable jar, then the versions only Maven Central lists — the ones
+     * up to 0.8.4. While GitHub cannot be asked, which of Central's versions
+     * it has a jar for is unknown; those are then looked for on GitHub first,
+     * see {@link #release(String)}.
+     */
+    public List<ServerRelease> releases() throws IOException, InterruptedException {
+        Listing listing = listing();
         List<ServerRelease> releases = new ArrayList<>();
+        for (String version : listing.releasesWithJar()) releases.add(release(version));
         for (String version : centralVersions()) {
-            releases.add(new ServerRelease(version, Source.CENTRAL,
-                    CENTRAL + "/" + version + "/" + APP + "-" + version + "-exec.jar", null, null));
+            if (listing.releasesWithJar().contains(version)) continue;
+            releases.add(listing.answered()
+                    ? new ServerRelease(version, Source.RELEASE, centralJar(version), null, null)
+                    : release(version));
         }
         return releases;
+    }
+
+    /**
+     * The release of a version nobody has listed: its jar is taken to be on
+     * GitHub, where every release from 0.8.5 on has it. Should it not be
+     * there, {@link #downloadExecJar} asks Maven Central.
+     */
+    public ServerRelease release(String version) {
+        return new ServerRelease(version, Source.RELEASE,
+                downloads + "v" + version + "/" + execJarName(version), null, null);
+    }
+
+    private String centralJar(String version) {
+        return central + "/" + version + "/" + execJarName(version);
+    }
+
+    private static String execJarName(String version) {
+        return APP + "-" + version + "-exec.jar";
     }
 
     /**
@@ -193,7 +280,7 @@ public final class ServerReleases {
         snapshots.sort(Comparator.comparing((Snapshot s) -> !s.isMain())
                 .thenComparing(s -> s.built() == null ? "" : s.built(), Comparator.reverseOrder()));
         List<ServerRelease> releases = new ArrayList<>();
-        for (Snapshot snapshot : snapshots) releases.add(snapshot.toRelease());
+        for (Snapshot snapshot : snapshots) releases.add(snapshot.toRelease(downloads));
         return releases;
     }
 
@@ -224,7 +311,7 @@ public final class ServerReleases {
             for (Path versionDir : (Iterable<Path>) versions::iterator) {
                 if (!Files.isDirectory(versionDir)) continue;
                 String version = versionDir.getFileName().toString();
-                Path exec = versionDir.resolve(APP + "-" + version + "-exec.jar");
+                Path exec = versionDir.resolve(execJarName(version));
                 Path plain = versionDir.resolve(APP + "-" + version + ".jar");
                 Path jar = Files.exists(exec) ? exec : Files.exists(plain) ? plain : null;
                 if (jar == null) continue;
@@ -241,7 +328,7 @@ public final class ServerReleases {
     /** All released versions on Central, newest first. */
     public List<String> centralVersions() throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(
-                HttpRequest.newBuilder(URI.create(CENTRAL + "/maven-metadata.xml")).build(),
+                HttpRequest.newBuilder(URI.create(central + "/maven-metadata.xml")).build(),
                 HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IOException("Maven Central answered " + response.statusCode());
@@ -261,33 +348,61 @@ public final class ServerReleases {
      * alone, which is what the launcher knew before branch channels existed.
      */
     public List<String> snapshotChannels() {
+        return listing().snapshotTags();
+    }
+
+    /**
+     * One answer of the Releases API serves the snapshot list and the release
+     * list alike, and both again for a minute — a refresh of the catalog is
+     * one of the 60 calls an hour, not one per list.
+     */
+    private Listing listing() {
+        Listing known = listing;
+        if (known != null && known.at().plus(LISTING_AGE).isAfter(Instant.now())) return known;
+        Listing asked = askListing();
+        if (asked.answered()) listing = asked;
+        return asked;
+    }
+
+    private Listing askListing() {
         try {
             HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create(RELEASES_API))
+                    HttpRequest.newBuilder(URI.create(releasesApi))
                             .header("Accept", "application/vnd.github+json")
                             .header("X-GitHub-Api-Version", "2022-11-28")
                             .timeout(TIMEOUT)
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) return List.of(MAIN_SNAPSHOT_TAG);
+            if (response.statusCode() != 200) return Listing.unanswered();
 
             List<String> tags = new ArrayList<>();
+            List<String> releasesWithJar = new ArrayList<>();
             for (JsonNode release : JSON.readTree(response.body())) {
                 String tag = release.path("tag_name").asText("");
                 String body = release.path("body").asText("");
                 if (!tag.isBlank() && !body.isBlank()) releaseNotes.put(tag, body);
-                boolean prerelease = release.path("prerelease").asBoolean(false);
-                if (prerelease && (tag.equals(MAIN_SNAPSHOT_TAG)
-                        || tag.startsWith(MAIN_SNAPSHOT_TAG + "-"))) {
-                    tags.add(tag);
+                if (release.path("draft").asBoolean(false)) continue;
+                if (release.path("prerelease").asBoolean(false)) {
+                    if (tag.equals(MAIN_SNAPSHOT_TAG) || tag.startsWith(MAIN_SNAPSHOT_TAG + "-")) {
+                        tags.add(tag);
+                    }
+                } else if (tag.startsWith("v")) {
+                    // A release is tagged v<version>; the ones from 0.8.5 on
+                    // carry the executable jar of that version.
+                    String version = tag.substring(1);
+                    for (JsonNode asset : release.path("assets")) {
+                        if (execJarName(version).equals(asset.path("name").asText())) {
+                            releasesWithJar.add(version);
+                        }
+                    }
                 }
             }
-            return tags;
+            return new Listing(List.copyOf(tags), List.copyOf(releasesWithJar), true, Instant.now());
         } catch (IOException | RuntimeException unreachable) {
-            return List.of(MAIN_SNAPSHOT_TAG);
+            return Listing.unanswered();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return List.of(MAIN_SNAPSHOT_TAG);
+            return Listing.unanswered();
         }
     }
 
@@ -308,13 +423,13 @@ public final class ServerReleases {
      * was interrupted before the upload — or the channel is unreachable.
      */
     public Optional<ServerRelease> snapshot(String tag) {
-        return readSnapshot(tag).map(Snapshot::toRelease);
+        return readSnapshot(tag).map(snapshot -> snapshot.toRelease(downloads));
     }
 
     private Optional<Snapshot> readSnapshot(String tag) {
         try {
             HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create(DOWNLOADS + tag + "/snapshot.txt"))
+                    HttpRequest.newBuilder(URI.create(downloads + tag + "/snapshot.txt"))
                             .timeout(TIMEOUT)
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -390,13 +505,13 @@ public final class ServerReleases {
     }
 
     /** The GitHub tag whose release note describes this build, or null for a local build. */
-    private static String tagFor(ServerRelease release) {
+    private String tagFor(ServerRelease release) {
         return switch (release.source()) {
-            case CENTRAL -> "v" + release.version();
+            case RELEASE -> "v" + release.version();
             case SNAPSHOT -> {
                 String url = release.downloadUrl();
-                if (url == null || !url.startsWith(DOWNLOADS)) yield null;
-                String rest = url.substring(DOWNLOADS.length());
+                if (url == null || !url.startsWith(downloads)) yield null;
+                String rest = url.substring(downloads.length());
                 yield rest.substring(0, rest.indexOf('/'));
             }
             case LOCAL -> null;
@@ -446,11 +561,26 @@ public final class ServerReleases {
     }
 
     public Path execJar(String version) {
-        return home.dir().resolve(APP + "-" + version + "-exec.jar");
+        return home.dir().resolve(execJarName(version));
     }
 
     public Path libDir(String version) {
         return home.dir().resolve("lib-" + version);
+    }
+
+    /**
+     * The main class of a version resolved into {@code lib-<version>/}: the
+     * one of {@link #MAIN_CLASSES} the app's jar there holds.
+     */
+    public String mainClass(String version) throws IOException {
+        Path app = libDir(version).resolve(APP + "-" + version + ".jar");
+        try (ZipFile zip = new ZipFile(app.toFile())) {
+            for (String name : MAIN_CLASSES) {
+                if (zip.getEntry(name.replace('.', '/') + ".class") != null) return name;
+            }
+        }
+        throw new IOException(app + " holds none of the main classes this launcher knows: "
+                + String.join(", ", MAIN_CLASSES));
     }
 
     /** True when this version can be started without touching the network. */
@@ -460,9 +590,16 @@ public final class ServerReleases {
 
     /**
      * Downloads the executable jar of one build; reports progress in percent.
-     * Returns false when there is none to be had — a Central release from
-     * before the {@code exec} classifier existed; the caller then decides
-     * about the Maven fallback.
+     * A release that is not where it was looked for is asked for on Maven
+     * Central, where the ones up to 0.8.4 lie. Returns false when there is no
+     * jar to be had — a release from before the {@code exec} classifier
+     * existed; the caller then decides about the Maven fallback.
+     *
+     * <p>The jar is written beside its final name and moved there only when it
+     * is complete and matches the {@code .sha256} published beside it, so a
+     * broken download never looks installed. The releases have that file, on
+     * GitHub and on Central; a snapshot channel has none and is taken as it
+     * comes.
      *
      * <p>An already-present file of the same name is overwritten on purpose: a
      * snapshot keeps its version while the build behind it moves on, so
@@ -473,34 +610,85 @@ public final class ServerReleases {
             throws IOException, InterruptedException {
         if (release.downloadUrl() == null) return false;
         URI uri = URI.create(release.downloadUrl());
+        Path target = execJar(release.version());
         if ("file".equals(uri.getScheme())) {
             // The local repository: a copy, not a download.
-            Files.copy(Path.of(uri), execJar(release.version()), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(Path.of(uri), target, StandardCopyOption.REPLACE_EXISTING);
             percent.accept(100);
             return true;
         }
+        if (fetch(uri, target, percent)) return true;
+        String onCentral = centralJar(release.version());
+        return release.source() == Source.RELEASE && !onCentral.equals(release.downloadUrl())
+                && fetch(URI.create(onCentral), target, percent);
+    }
+
+    /** False when the address answers 404; any other failure is thrown. */
+    private boolean fetch(URI uri, Path target, IntConsumer percent)
+            throws IOException, InterruptedException {
         HttpResponse<InputStream> response = http.send(
                 HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofInputStream());
-        if (response.statusCode() == 404) return false;
         if (response.statusCode() != 200) {
+            response.body().close();
+            if (response.statusCode() == 404) return false;
             throw new IOException(uri + " answered " + response.statusCode());
         }
         long total = response.headers().firstValueAsLong("content-length").orElse(-1);
-        Path target = execJar(release.version());
-        Path part = target.resolveSibling(target.getFileName() + ".part");
-        try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(part)) {
-            byte[] buffer = new byte[64 * 1024];
-            long done = 0;
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                out.write(buffer, 0, read);
-                done += read;
-                if (total > 0) percent.accept((int) (done * 100 / total));
-            }
+        String sha256;
+        try {
+            sha256 = publishedSha256(uri);
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            response.body().close();
+            throw e;
         }
-        Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        MessageDigest digest = sha256();
+        Path part = target.resolveSibling(target.getFileName() + ".part");
+        try {
+            try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(part)) {
+                byte[] buffer = new byte[64 * 1024];
+                long done = 0;
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, read);
+                    digest.update(buffer, 0, read);
+                    done += read;
+                    if (total > 0) percent.accept((int) (done * 100 / total));
+                }
+            }
+            if (sha256 != null && !sha256.equalsIgnoreCase(HexFormat.of().formatHex(digest.digest()))) {
+                throw new IOException(uri + " does not match the SHA-256 published beside it"
+                        + " — not installed.");
+            }
+            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(part);
+        }
         percent.accept(100);
         return true;
+    }
+
+    /**
+     * The hex digest in the {@code .sha256} beside a jar (a file name may
+     * follow it, as {@code sha256sum} writes it); null when there is no such
+     * file.
+     */
+    private String publishedSha256(URI jar) throws IOException, InterruptedException {
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(jar + ".sha256")).timeout(TIMEOUT).build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() == 404) return null;
+        if (response.statusCode() != 200) {
+            throw new IOException(jar + ".sha256 answered " + response.statusCode());
+        }
+        return response.body().strip().split("\\s+")[0];
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e); // every Java runtime has SHA-256
+        }
     }
 
     /**

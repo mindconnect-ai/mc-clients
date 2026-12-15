@@ -26,7 +26,7 @@ import java.io.File;
 
 /**
  * The desktop launcher: a thin host around {@link ServerControlPanel} —
- * download a released server from Maven Central, pick a version, configure
+ * download a released server, pick a version, configure
  * the environment, start and stop. A server left running by an earlier run
  * is adopted via the pid file and shows up as running.
  */

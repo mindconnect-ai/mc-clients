@@ -12,7 +12,7 @@ import * as releases from "./releases";
 export type ServerState =
   | { kind: "stopped" }
   | { kind: "starting"; detail: string }
-  | { kind: "running"; url: string; managed: false }
+  | { kind: "running"; url: string; managed: false; version: string }
   | { kind: "running"; url: string; managed: true; version?: string; dataDir: string; namespace: string }
   | { kind: "failed"; message: string };
 
@@ -117,10 +117,8 @@ export class ServerManager implements vscode.Disposable {
       if (config.get<string>("mode") === "external") {
         const url = config.get<string>("url") ?? "http://localhost:9090";
         this.set({ kind: "starting", detail: `connecting to ${url}` });
-        if (!(await new MindconnectClient(() => url).ping())) {
-          throw new Error(`No MindConnect server answers at ${url}.`);
-        }
-        this.set({ kind: "running", url, managed: false });
+        const server = await new MindconnectClient(() => url).check();
+        this.set({ kind: "running", url, managed: false, version: server.version });
         return url;
       }
       return await this.startManaged(config);
@@ -180,9 +178,16 @@ export class ServerManager implements vscode.Disposable {
     });
 
     await this.waitUntilReady(url, child);
+    // A version from before the API changed (mindconnect.server.version names one):
+    // it answers, but the chat could not talk to it. Stopped again and said so.
+    const server = await new MindconnectClient(() => url).check().catch((e) => {
+      child.kill("SIGTERM");
+      throw e;
+    });
     this.log.info(`Server ready at ${url}`);
     // mindconnect.data.base-dir defaults to ./data, relative to the working directory.
-    this.set({ kind: "running", url, managed: true, version, dataDir: path.join(home, "data"), namespace: env.MC_NAMESPACE || "local" });
+    // A local jar has no release version to its name; the server says its own.
+    this.set({ kind: "running", url, managed: true, version: version ?? server.version, dataDir: path.join(home, "data"), namespace: env.MC_NAMESPACE || "local" });
     return url;
   }
 
@@ -217,21 +222,21 @@ export class ServerManager implements vscode.Disposable {
     const jar = releases.jarPath(serverDir, version);
     if (await exists(jar)) {
       const verified = await releases.verifyInstalled(version, jar).catch((e) => {
-        // Offline: it came from Central over HTTPS; say so and go on.
-        this.log.warn(`Could not check ${version} against Maven Central: ${e instanceof Error ? e.message : e}`);
+        // Offline: it came from its source over HTTPS; say so and go on.
+        this.log.warn(`Could not check ${version} against its published checksum: ${e instanceof Error ? e.message : e}`);
         return true;
       });
       if (!verified) {
         await fs.rm(jar, { force: true });
-        throw new Error(`The installed ${version} does not match Maven Central's SHA-512 and was removed — start again to download it anew.`);
+        throw new Error(`The installed ${version} does not match its published checksum and was removed — start again to download it anew.`);
       }
       return { jar, version };
     }
 
-    const size = await releases.downloadSize(version);
-    const sizeText = size ? ` (${(size / 1024 / 1024).toFixed(0)} MB)` : "";
+    const release = await releases.locate(version);
+    const sizeText = release.size ? ` (${(release.size / 1024 / 1024).toFixed(0)} MB)` : "";
     const choice = await vscode.window.showInformationMessage(
-      `Download the MindConnect server ${version}${sizeText} from Maven Central?`,
+      `Download the MindConnect server ${version}${sizeText} from ${release.from}?`,
       { modal: true, detail: `It is stored under ${serverDir} and runs locally with Java ${releases.MIN_JAVA}.` },
       "Download",
     );
@@ -243,7 +248,7 @@ export class ServerManager implements vscode.Disposable {
         const abort = new AbortController();
         token.onCancellationRequested(() => abort.abort());
         let reported = 0;
-        await releases.download(version, jar, (received, total) => {
+        await releases.download(release, jar, (received, total) => {
           if (!total) return;
           const percent = (received / total) * 100;
           progress.report({ increment: percent - reported, message: `${percent.toFixed(0)} %` });
@@ -261,7 +266,7 @@ export class ServerManager implements vscode.Disposable {
     } catch (e) {
       const [newest] = await releases.installedVersions(serverDir);
       if (newest) {
-        this.log.warn(`Could not reach Maven Central, using the installed ${newest}.`);
+        this.log.warn(`Could not list the releases, using the installed ${newest}.`);
         return newest;
       }
       throw e;
@@ -301,7 +306,7 @@ export class ServerManager implements vscode.Disposable {
         break;
       case "running":
         this.status.text = "$(pass-filled) MindConnect";
-        this.status.tooltip = s.managed ? `MindConnect ${s.version ?? "local build"} at ${s.url}` : `MindConnect at ${s.url} (external)`;
+        this.status.tooltip = s.managed ? `MindConnect ${s.version ?? "local build"} at ${s.url}` : `MindConnect ${s.version} at ${s.url} (external)`;
         this.status.backgroundColor = undefined;
         break;
       case "failed":

@@ -40,15 +40,24 @@ public final class ServerHome {
     private final Path dir;
 
     public ServerHome() {
-        String override = System.getenv("MC_HOME");
-        this.dir = override != null && !override.isBlank()
-                ? Path.of(override)
-                : Path.of(System.getProperty("user.home"), ".mindconnect", "admin-ui");
+        this(homeDir());
+    }
+
+    /** A home somewhere else than the user's — for a test. */
+    ServerHome(Path dir) {
+        this.dir = dir;
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static Path homeDir() {
+        String override = System.getenv("MC_HOME");
+        return override != null && !override.isBlank()
+                ? Path.of(override)
+                : Path.of(System.getProperty("user.home"), ".mindconnect", "admin-ui");
     }
 
     public Path dir() {

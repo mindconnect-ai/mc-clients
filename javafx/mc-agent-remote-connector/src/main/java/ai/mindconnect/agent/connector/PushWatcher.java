@@ -31,7 +31,7 @@ import java.util.function.Consumer;
 /**
  * Standing attaches → push. The Java port of {@code relay/connector/push.js}:
  * watches session streams on the local API and turns
- * {@code approval_requested} / {@code done} / {@code error} frames into FCM
+ * {@code interruption_requested} / {@code done} / {@code error} frames into FCM
  * notifications, so the phone rings when an agent is waiting even with the app
  * closed. Without a usable {@link FirebaseMessaging} or any registered token it
  * degrades to log lines.
@@ -157,9 +157,9 @@ public final class PushWatcher {
     /** Attach after the last seen seq, read until the server's SSE emitter
      *  times out (~120 s), then the loop attaches again. */
     private void attachOnce(String sessionId) throws IOException, InterruptedException {
-        long afterSeq = sessions.getOrDefault(sessionId, 0L);
+        long lastSeq = sessions.getOrDefault(sessionId, 0L);
         HttpRequest request = HttpRequest.newBuilder(URI.create(
-                        apiBase + "/api/sessions/" + sessionId + "/stream?afterSeq=" + afterSeq))
+                        apiBase + "/api/sessions/" + sessionId + "/stream?lastSeq=" + lastSeq))
                 .header("accept", "text/event-stream")
                 .build();
         HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -191,12 +191,13 @@ public final class PushWatcher {
         JsonNode event = node.path("event");
         String type = event.path("type").asText("");
         switch (type) {
-            case "approval_requested" -> notify("Agent wartet auf Freigabe",
-                    (event.path("toolName").asText("Ein Tool")) + " möchte ausgeführt werden.", sessionId);
+            case "interruption_requested" -> notify("Agent wartet auf Freigabe",
+                    (event.path("interruption").path("call").path("toolName").asText("Ein Tool"))
+                            + " möchte ausgeführt werden.", sessionId);
             case "done" -> notify("Turn fertig",
-                    trim(event.path("finalText").asText("")), sessionId);
+                    trim(event.path("text").asText("")), sessionId);
             case "error" -> notify("Turn fehlgeschlagen",
-                    event.path("error").asText(""), sessionId);
+                    event.path("text").asText(""), sessionId);
             default -> { }
         }
     }

@@ -9,6 +9,7 @@ import ai.mindconnect.ui.model.UiColumn;
 import ai.mindconnect.ui.model.UiDialog;
 import ai.mindconnect.ui.model.UiField;
 import ai.mindconnect.ui.model.UiForm;
+import ai.mindconnect.ui.model.UiLink;
 import ai.mindconnect.ui.model.UiNode;
 import ai.mindconnect.ui.model.UiPatch;
 import ai.mindconnect.ui.model.UiRow;
@@ -29,7 +30,7 @@ import java.util.stream.Collectors;
 
 /**
  * Everything it takes to run the agent server, as embeddable panels: status
- * with start/stop and the live log, the version catalog from Maven Central,
+ * with start/stop and the live log, the version catalog of the releases,
  * and the environment editor. The launcher hosts them as tabs; the chat
  * client embeds the same panels behind its "Manage server" view.
  *
@@ -57,7 +58,7 @@ public final class ServerControlPanel {
     /** True while Stop waits for the clean shutdown — the window in which Kill is offered. */
     private volatile boolean stopping;
     /** The three version lists; null until loaded, so the tables can say "loading". */
-    private volatile List<ServerReleases.ServerRelease> central;
+    private volatile List<ServerReleases.ServerRelease> released;
     private volatile List<ServerReleases.ServerRelease> snapshots;
     private volatile List<ServerReleases.ServerRelease> local;
     /**
@@ -65,8 +66,8 @@ public final class ServerControlPanel {
      * list arrives — a nested tab pane keeps the height of its first rendering
      * otherwise — so the selection has to be remembered across renders.
      */
-    private volatile String versionsTab = "central";
-    private static final List<String> VERSIONS_TABS = List.of("central", "snapshots", "local");
+    private volatile String versionsTab = "releases";
+    private static final List<String> VERSIONS_TABS = List.of("releases", "snapshots", "local");
     private volatile String lastStatus = "";
     private volatile String lastLog = "";
     /** False while the host does not have the panels in the mounted tree. */
@@ -128,8 +129,8 @@ public final class ServerControlPanel {
 
     /**
      * The Versions tab: three sources as tabs of their own. {@code initial}
-     * names the one to open — {@code central}, {@code snapshots} or
-     * {@code local}; null opens Maven Central.
+     * names the one to open — {@code releases}, {@code snapshots} or
+     * {@code local}; null opens the releases.
      */
     public UiNode versionsPanel(String initial) {
         if (initial != null && VERSIONS_TABS.contains(initial)) versionsTab = initial;
@@ -138,7 +139,7 @@ public final class ServerControlPanel {
 
     private UiNode versionsBlock() {
         var tabs = UiSection.of("versions", null)
-                .section("central", "Maven Central", centralPanel())
+                .section("releases", "Releases", releasesPanel())
                 .section("snapshots", "Snapshots", snapshotsPanel())
                 .section("local", "Local", localPanel())
                 .initialSection(versionsTab);
@@ -154,13 +155,20 @@ public final class ServerControlPanel {
         return versionsPanel(null);
     }
 
-    public UiNode centralPanel() {
+    public UiNode releasesPanel() {
         return UiStack.of(
-                UiText.of("Released server versions from Maven Central. Download one, then "
+                UiText.of("Released server versions, downloaded from GitHub (the ones up to "
+                        + "0.8.4 from Maven Central). Download one, then "
                         + "activate it — the active version is what Start launches. With "
                         + "nothing activated, Start takes the newest release. Click a row "
                         + "for what that version changed."),
-                centralTable());
+                UiText.of("The versions up to " + ServerReleases.LAST_OLD_SERVER + " still run and "
+                        + "serve their Admin UI, but the chat clients of this release cannot talk "
+                        + "to them — those need the clients "
+                        + ServerReleases.CLIENT_FOR_OLD_SERVERS + ":"),
+                UiLink.external("old-server-clients", ServerReleases.CLIENT_FOR_OLD_SERVERS_URL,
+                        "MindConnect clients " + ServerReleases.CLIENT_FOR_OLD_SERVERS + " on GitHub"),
+                releasesTable());
     }
 
     public UiNode snapshotsPanel() {
@@ -297,11 +305,11 @@ public final class ServerControlPanel {
         return text;
     }
 
-    private UiTable centralTable() {
-        var table = versionTable("central-table", "Releases", "Download")
+    private UiTable releasesTable() {
+        var table = versionTable("releases-table", "Releases", "Download")
                 .column(UiColumn.text("version", "Version"))
                 .column(UiColumn.text("state", "State"));
-        fill(table, central, "No releases found on Maven Central.",
+        fill(table, released, "No releases found.",
                 r -> Map.of("version", r.version(), "state", state(r)));
         return table;
     }
@@ -369,7 +377,7 @@ public final class ServerControlPanel {
     private List<ServerReleases.ServerRelease> catalog() {
         List<ServerReleases.ServerRelease> all = new java.util.ArrayList<>();
         for (var list : List.of(
-                central == null ? List.<ServerReleases.ServerRelease>of() : central,
+                released == null ? List.<ServerReleases.ServerRelease>of() : released,
                 snapshots == null ? List.<ServerReleases.ServerRelease>of() : snapshots,
                 local == null ? List.<ServerReleases.ServerRelease>of() : local)) {
             all.addAll(list);
@@ -569,19 +577,14 @@ public final class ServerControlPanel {
     /**
      * The build behind a version. Normally it comes from the catalog the
      * versions tab loaded; when that never ran — Start on a fresh launcher,
-     * or an offline catalog — a Central release of that version is the
-     * assumption, which is what the launcher did before there was a catalog.
+     * or an offline catalog — a release of that version is the assumption,
+     * which is what the launcher did before there was a catalog.
      */
     private ServerReleases.ServerRelease releaseFor(String version) {
         return catalog().stream()
                 .filter(r -> r.version().equals(version))
                 .findFirst()
-                .orElseGet(() -> new ServerReleases.ServerRelease(version,
-                        ServerReleases.Source.CENTRAL,
-                        "https://repo1.maven.org/maven2/" + ServerReleases.GROUP_PATH + "/"
-                                + ServerReleases.APP + "/" + version + "/"
-                                + ServerReleases.APP + "-" + version + "-exec.jar",
-                        null, null));
+                .orElseGet(() -> releases.release(version));
     }
 
     /** Exec jar first; Maven classpath resolution as the honest fallback. */
@@ -591,7 +594,7 @@ public final class ServerControlPanel {
                         : "Downloading ") + version + " from "
                 + switch (release.source()) {
                     case LOCAL -> "the local Maven repository";
-                    case CENTRAL -> "Maven Central";
+                    case RELEASE -> "the releases";
                     case SNAPSHOT -> release.branch() == null ? "the snapshot channel"
                             : "the snapshot channel of " + release.branch();
                 } + " …");
@@ -619,7 +622,7 @@ public final class ServerControlPanel {
 
     /**
      * Reloads the three lists, each on its own: the local one is instant and
-     * must not wait for the network, and a failing Central must not empty
+     * must not wait for the network, and failing releases must not empty
      * the snapshots. Every table is repainted as soon as its list is in.
      */
     public void refreshVersionsInBackground() {
@@ -635,13 +638,13 @@ public final class ServerControlPanel {
             snapshots = releases.snapshots();
             patch("snapshot-table", snapshotsTable());
             try {
-                central = releases.central();
+                released = releases.releases();
             } catch (Exception e) {
-                central = List.of();
+                released = List.of();
                 bus.toast(UiToast.error(String.valueOf(e.getMessage()))
-                        .title("Maven Central not reachable"));
+                        .title("Releases not reachable"));
             }
-            // The active marker depends on Central (the newest release is the
+            // The active marker depends on the releases (the newest one is the
             // default), so the tables painted before it was in are painted
             // again — as a whole block, which also gives the tab pane its
             // final height.
@@ -721,7 +724,7 @@ public final class ServerControlPanel {
         String pinned = env.get(ServerHome.ACTIVE_VERSION);
         if (pinned != null && !pinned.isBlank()) return pinned;
         return catalog().stream()
-                .filter(r -> r.source() == ServerReleases.Source.CENTRAL)
+                .filter(r -> r.source() == ServerReleases.Source.RELEASE)
                 .map(ServerReleases.ServerRelease::version)
                 .findFirst()
                 .orElse("0.0.2");

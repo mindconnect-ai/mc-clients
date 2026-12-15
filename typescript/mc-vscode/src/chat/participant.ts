@@ -128,8 +128,8 @@ function render(frame: Frame, stream: vscode.ChatResponseStream, client: Mindcon
       // A sub-agent's own tokens are its working notes; only its progress is shown here.
       if (frame.inner?.type === "tool_call_started") stream.progress(`${frame.agentName ?? "Sub-agent"}: ${frame.inner.toolName} …`);
       return undefined;
-    case "approval_requested":
-      // The turn waits on the server until the call is answered; the stream stays open meanwhile.
+    case "interruption_requested":
+      // The turn waits on the server until the call is answered; the client follows it on meanwhile.
       askApproval(frame, client, sessionId).catch((e) => void vscode.window.showErrorMessage(message(e)));
       return undefined;
     case "error":
@@ -140,11 +140,11 @@ function render(frame: Frame, stream: vscode.ChatResponseStream, client: Mindcon
 }
 
 async function askApproval(frame: Frame, client: MindconnectClient, sessionId: string): Promise<void> {
-  const callId = frame.text;
-  if (!callId) return;
-  const args = frame.arguments ? JSON.stringify(frame.arguments, null, 2) : "";
+  const interruption = frame.interruption;
+  if (interruption?.kind !== "tool_approval") return;
+  const args = interruption.call.arguments ? JSON.stringify(interruption.call.arguments, null, 2) : "";
   const choice = await vscode.window.showWarningMessage(
-    `MindConnect wants to run ${frame.toolName ?? "a tool"}.`,
+    `MindConnect wants to run ${interruption.call.toolName ?? "a tool"}.`,
     { modal: true, detail: args.length > 1500 ? `${args.slice(0, 1500)}…` : args },
     "Allow once",
     "Allow for this session",
@@ -152,5 +152,5 @@ async function askApproval(frame: Frame, client: MindconnectClient, sessionId: s
   );
   const scope: ApprovalScope = choice === "Allow for this session" ? "session" : "once";
   const approved = choice === "Allow once" || choice === "Allow for this session";
-  await client.answerApproval(sessionId, callId, approved, scope);
+  await client.answerApproval(sessionId, interruption.call.callId, approved, scope);
 }

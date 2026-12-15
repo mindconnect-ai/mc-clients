@@ -24,6 +24,41 @@ evergreen download and installation instructions in
 
 ## [Unreleased]
 
+### Changed
+
+- **Released servers are downloaded from GitHub.** From the server release
+  after 0.8.4 on, the executable jar is attached to the server's GitHub
+  release instead of being published on Maven Central; the launcher and the VS
+  Code extension take it from there and check it against the `.sha256` published
+  beside it. The releases up to 0.8.4 stay installable — for a version
+  GitHub has no jar for, Maven Central is asked as before. The launcher's tab
+  is called *Releases* now. An older launcher or extension does not find
+  server releases newer than 0.8.4.
+- **VS Code extension, chat and remote clients:** **speak the MindConnect 0.9 server API.** Sessions,
+  directories, agents, tool approvals and the session stream use the server's new names and addresses;
+  an approval answered after the turn paused continues from the session stream. Servers before 0.9 are
+  no longer supported.
+- **Every client says so when it and the server do not fit.** The clients
+  ask the server for its version first (`GET /api/version`, new in 0.9,
+  answered without sign-in). A server older than 0.9 has no such address:
+  instead of empty lists, the chat, the phone client and the VS Code extension
+  show that the server is older than 0.9, that they need 0.9 or newer, and a
+  link to the clients that work with it (1.5.0). A server that is ahead of the
+  client says so the other way round, with a link to the newest clients. The
+  VS Code extension shows the server's version in its status. The launcher
+  still installs and starts the old versions — their Admin UI works — and says
+  on its *Releases* tab what they need.
+
+### Fixed
+
+- **Chat and phone client: a message is no longer refused with HTTP 400.** Both
+  sent the message as bare text but called it JSON, which the server (since
+  0.5.0) reads as the form with attachments and rejects.
+- **Launcher: a server without an executable jar starts again with the server
+  after 0.8.4.** Such a version — a local Maven build, above all — is started
+  from its resolved classpath by naming the main class, and that class has
+  moved; the launcher now takes the one the version's jar holds.
+
 ## [1.5.0] - 2026-09-30
 
 ### Added

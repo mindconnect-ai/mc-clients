@@ -1,7 +1,7 @@
 # mc-agent-admin-launcher
 
 A small desktop app that makes running the agent server a double-click:
-download a released `mc-agent-admin-ui-app` from Maven Central, pick a
+download a released `mc-agent-admin-ui-app`, pick a
 version, configure the environment, start, stop — and jump straight into the
 Admin UI in the browser.
 
@@ -34,7 +34,8 @@ that requirement.
 
 - **Server** — start / stop the child JVM, live status (process + TCP), the
   server log tailing into the window, a button to open the Admin UI.
-- **Versions** — releases from Maven Central; download one, activate one.
+- **Versions** — the releases, downloaded from the server's GitHub releases
+  (the ones up to 0.8.4 from Maven Central); download one, activate one.
   Prefers the Spring Boot executable jar (classifier `exec`); until that is
   published it falls back to resolving the runtime classpath with a local
   Maven into `lib-<version>/`.

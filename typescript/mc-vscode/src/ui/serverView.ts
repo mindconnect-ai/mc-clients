@@ -22,7 +22,7 @@ type Inbound =
 
 /**
  * The server part of the MindConnect view: status and start/stop, where the
- * server comes from (a release from Maven Central or a local jar), the Java
+ * server comes from (a release or a local jar), the Java
  * to run it with, and its environment — API keys go to the secret storage.
  * Everything here is also plain settings; this is the form over them.
  */
@@ -126,7 +126,7 @@ export class ServerView implements vscode.WebviewViewProvider, vscode.Disposable
     };
     const s = this.server.state;
     const status =
-      s.kind === "running" ? `Running at ${s.url}${s.managed ? ` · ${s.version ?? "local jar"}` : " · external"}`
+      s.kind === "running" ? `Running at ${s.url} · ${s.version ?? "local jar"}${s.managed ? "" : " · external"}`
       : s.kind === "starting" ? `Starting — ${s.detail} …`
       : s.kind === "failed" ? `Failed — ${s.message}`
       : "Stopped";
