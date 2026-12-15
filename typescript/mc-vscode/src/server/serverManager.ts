@@ -217,21 +217,21 @@ export class ServerManager implements vscode.Disposable {
     const jar = releases.jarPath(serverDir, version);
     if (await exists(jar)) {
       const verified = await releases.verifyInstalled(version, jar).catch((e) => {
-        // Offline: it came from Central over HTTPS; say so and go on.
-        this.log.warn(`Could not check ${version} against Maven Central: ${e instanceof Error ? e.message : e}`);
+        // Offline: it came from its source over HTTPS; say so and go on.
+        this.log.warn(`Could not check ${version} against its published checksum: ${e instanceof Error ? e.message : e}`);
         return true;
       });
       if (!verified) {
         await fs.rm(jar, { force: true });
-        throw new Error(`The installed ${version} does not match Maven Central's SHA-512 and was removed — start again to download it anew.`);
+        throw new Error(`The installed ${version} does not match its published checksum and was removed — start again to download it anew.`);
       }
       return { jar, version };
     }
 
-    const size = await releases.downloadSize(version);
-    const sizeText = size ? ` (${(size / 1024 / 1024).toFixed(0)} MB)` : "";
+    const release = await releases.locate(version);
+    const sizeText = release.size ? ` (${(release.size / 1024 / 1024).toFixed(0)} MB)` : "";
     const choice = await vscode.window.showInformationMessage(
-      `Download the MindConnect server ${version}${sizeText} from Maven Central?`,
+      `Download the MindConnect server ${version}${sizeText} from ${release.from}?`,
       { modal: true, detail: `It is stored under ${serverDir} and runs locally with Java ${releases.MIN_JAVA}.` },
       "Download",
     );
@@ -243,7 +243,7 @@ export class ServerManager implements vscode.Disposable {
         const abort = new AbortController();
         token.onCancellationRequested(() => abort.abort());
         let reported = 0;
-        await releases.download(version, jar, (received, total) => {
+        await releases.download(release, jar, (received, total) => {
           if (!total) return;
           const percent = (received / total) * 100;
           progress.report({ increment: percent - reported, message: `${percent.toFixed(0)} %` });
@@ -261,7 +261,7 @@ export class ServerManager implements vscode.Disposable {
     } catch (e) {
       const [newest] = await releases.installedVersions(serverDir);
       if (newest) {
-        this.log.warn(`Could not reach Maven Central, using the installed ${newest}.`);
+        this.log.warn(`Could not list the releases, using the installed ${newest}.`);
         return newest;
       }
       throw e;

@@ -8,8 +8,8 @@ selection and problems you are looking at.
 
 | Part | How |
 |------|-----|
-| **MindConnect view** | An activity bar entry like Source Control or Extensions. *Server*: status, start / restart / stop, release from Maven Central or a local jar (file picker), Java home, environment variables — names with KEY, SECRET, TOKEN or PASSWORD go to the OS keychain, not to settings.json. The **Admin UI** opens as an editor tab without an address bar — from the view's title bar, the status bar menu or *MindConnect: Open Admin UI*; its tab carries Reload and Open in Browser. |
-| **Local server** | Downloads the Admin UI app's executable jar from Maven Central (after asking — it is large), runs it with Java 21 on a free port bound to `127.0.0.1`, file persistence under the extension's global storage. Status bar item, output channel *MindConnect Server*, stops with the window. |
+| **MindConnect view** | An activity bar entry like Source Control or Extensions. *Server*: status, start / restart / stop, a release or a local jar (file picker), Java home, environment variables — names with KEY, SECRET, TOKEN or PASSWORD go to the OS keychain, not to settings.json. The **Admin UI** opens as an editor tab without an address bar — from the view's title bar, the status bar menu or *MindConnect: Open Admin UI*; its tab carries Reload and Open in Browser. |
+| **Local server** | Downloads the Admin UI app's executable jar from the server's GitHub release — a release up to 0.8.4 from Maven Central — (after asking — it is large), runs it with Java 21 on a free port bound to `127.0.0.1`, file persistence under the extension's global storage. Status bar item, output channel *MindConnect Server*, stops with the window. |
 | **Chat window** | MindConnect's own chat, no Copilot needed: the *Chat* view in the MindConnect container (⌘⌥M / Ctrl+Alt+M; drag it to the secondary side bar to have it beside the editor) or as an editor tab. Streams Markdown, shows tool calls and sub-agents as cards, approvals as buttons; the *Include* chip names the file (and selection) that goes with the message. Same sessions, context and back channel as the participant. |
 | **`@mindconnect` chat participant** | Each VS Code chat is one server session; the session id travels in the answer's metadata. Tokens stream as Markdown, tool calls and sub-agents show as progress, approvals come up as a modal dialog. |
 | **Editor context** | Sent ahead of every message: workspace folder, Git branch, active file with selection (or ±20 lines around the cursor), its errors and warnings, the other visible files, and anything attached with `#file` / `#selection`. Unsaved changes travel as text. |
@@ -57,7 +57,7 @@ this machine. What keeps other parties out:
 | DNS rebinding against the proxy | A `Host` other than `127.0.0.1:<port>` / `localhost:<port>` is refused. |
 | DNS rebinding against the server itself | **Open** — needs a Host allow-list in the server (planned). |
 | Anyone else calling the tool server | Bearer token, random per window, stored only in the registration file (mode 600). |
-| A tampered download | The jar's SHA-512 is checked against Maven Central's `.sha512` before it is installed; a jar from before that check is verified on the next start. |
+| A tampered download | The jar's SHA-256 is checked against the `.sha256` published beside it — on the GitHub release, or on Maven Central for a release up to 0.8.4 — before it is installed; a jar from before that check is verified on the next start. |
 | API keys in plain text | Environment variables named `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*` go to the OS keychain; the encryption key too. |
 
 ## Host theme (Admin UI inside VS Code)
@@ -141,7 +141,7 @@ secret storage.
 src/
   extension.ts             activation, commands, status bar menu
   server/serverManager.ts  start / stop / readiness / status bar / log
-  server/releases.ts       Maven Central download, Java 21 lookup
+  server/releases.ts       release list and download (GitHub, Maven Central), Java 21 lookup
   api/client.ts            REST + SSE client for /api/**
   context/editorContext.ts what the agent learns about the editor
   chat/participant.ts      @mindconnect: sessions, streaming, approvals

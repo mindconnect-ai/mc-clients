@@ -22,7 +22,7 @@ type Inbound =
 
 /**
  * The server part of the MindConnect view: status and start/stop, where the
- * server comes from (a release from Maven Central or a local jar), the Java
+ * server comes from (a release or a local jar), the Java
  * to run it with, and its environment — API keys go to the secret storage.
  * Everything here is also plain settings; this is the form over them.
  */

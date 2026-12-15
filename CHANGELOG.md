@@ -24,6 +24,17 @@ evergreen download and installation instructions in
 
 ## [Unreleased]
 
+### Changed
+
+- **Released servers are downloaded from GitHub.** From the server release
+  after 0.8.4 on, the executable jar is attached to the server's GitHub
+  release instead of being published on Maven Central; the launcher and the VS
+  Code extension take it from there and check it against the `.sha256` published
+  beside it. The releases up to 0.8.4 stay installable — for a version
+  GitHub has no jar for, Maven Central is asked as before. The launcher's tab
+  is called *Releases* now. An older launcher or extension does not find
+  server releases newer than 0.8.4.
+
 ## [1.5.0] - 2026-09-30
 
 ### Added

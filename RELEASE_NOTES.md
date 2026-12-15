@@ -1,7 +1,7 @@
 ## MindConnect Admin Launcher
 
 A small desktop app that runs the MindConnect agent server: download a
-released server from Maven Central, pick a version, configure the
+released server, pick a version, configure the
 environment (encryption key included), start / stop — and jump straight
 into the Admin UI in your browser.
 

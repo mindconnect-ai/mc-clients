@@ -13,7 +13,7 @@
     <artifactId>mc-server-control</artifactId>
     <name>mc-server-control</name>
     <packaging>jar</packaging>
-    <description>Manage the locally installed agent server: download from Maven Central, environment, start/stop, pid-file adoption. No UI.</description>
+    <description>Manage the locally installed agent server: download from the GitHub releases (Maven Central up to 0.8.4), environment, start/stop, pid-file adoption. No UI.</description>
 
     <dependencies>
         <!-- Snapshot channels are discovered through the GitHub Releases API,
@@ -21,6 +21,16 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
