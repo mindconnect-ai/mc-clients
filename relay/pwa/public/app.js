@@ -129,7 +129,7 @@ function setupView(message = '') {
 async function agentsView() {
   const main = show('Agenten');
   try {
-    const agents = (await client.getJson('/api/agents?namespace=' + NAMESPACE))
+    const agents = (await client.agents('/api/agents?namespace=' + NAMESPACE))
         .filter((a) => (a.status ?? 'ACTIVE') === 'ACTIVE')
         .map((a) => ({ id: a.id, name: a.definition.name, description: a.definition.description }))
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -142,8 +142,10 @@ async function agentsView() {
     }
     main.append(el('button', { class: 'ghost', onclick: () => setupView() }, 'Kopplung ändern'));
   } catch (e) {
-    main.append(el('p', { class: 'error' }, e.message),
-        el('button', { class: 'ghost', onclick: agentsView }, 'Nochmal versuchen'));
+    main.append(el('p', { class: 'error' }, e.message));
+    // A server this client cannot talk to: where a client is that can.
+    if (e.link) main.append(el('p', {}, el('a', { href: e.link, target: '_blank', rel: 'noopener' }, e.link)));
+    main.append(el('button', { class: 'ghost', onclick: agentsView }, 'Nochmal versuchen'));
   }
 }
 

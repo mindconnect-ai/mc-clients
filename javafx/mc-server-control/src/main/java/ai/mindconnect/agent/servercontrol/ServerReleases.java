@@ -66,6 +66,16 @@ public final class ServerReleases {
             "ai.mindconnect.adminui.AdminUiApplication");
 
     /**
+     * The last server release that speaks the old REST API. The chat of these
+     * clients talks to the servers after it only.
+     */
+    public static final String LAST_OLD_SERVER = "0.8.4";
+    /** The last release of these clients that talks to the servers up to {@link #LAST_OLD_SERVER}. */
+    public static final String CLIENT_FOR_OLD_SERVERS = "1.5.0";
+    public static final String CLIENT_FOR_OLD_SERVERS_URL =
+            "https://github.com/mindconnect-ai/mc-clients/releases/tag/v" + CLIENT_FOR_OLD_SERVERS;
+
+    /**
      * The tag {@code main}'s snapshot is published under. Every other branch
      * gets {@code snapshot-<slug>}, the slug being the branch name with
      * {@code /} and upper case folded to {@code -}.

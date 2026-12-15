@@ -1,5 +1,6 @@
 package ai.mindconnect.agent.chat;
 
+import ai.mindconnect.agent.servercontrol.ServerReleases;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -78,8 +79,34 @@ public final class ApiClient {
         return base;
     }
 
+    /**
+     * A server this client cannot talk to. {@code link}, when there is one,
+     * leads to a client that can.
+     */
+    public static final class UnsupportedServerException extends IOException {
+        private final String link;
+
+        UnsupportedServerException(String message, String link) {
+            super(message);
+            this.link = link;
+        }
+
+        public String link() {
+            return link;
+        }
+    }
+
+    /**
+     * The active agents. This is the first thing asked of a server, so it is
+     * also where a server this client cannot talk to is told apart — see
+     * {@link #supported}.
+     */
     public List<Agent> listAgents() throws IOException, InterruptedException {
-        JsonNode agents = getJson("/api/agents?namespace=" + NAMESPACE);
+        String path = "/api/agents?namespace=" + NAMESPACE;
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(base + path)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        JsonNode agents = supported(response, path);
         List<Agent> result = new ArrayList<>();
         for (JsonNode a : agents) {
             if (!"ACTIVE".equals(a.path("status").asText("ACTIVE"))) continue;
@@ -287,6 +314,31 @@ public final class ApiClient {
         http.send(HttpRequest.newBuilder(URI.create(base + "/api/sessions/" + sessionId + "/chat"))
                         .DELETE().build(),
                 HttpResponse.BodyHandlers.discarding());
+    }
+
+    /**
+     * The agent list of a server this client can talk to; anything else is
+     * refused with the reason. The server names its version nowhere a client
+     * could read it without signing in, so an old one — up to 0.8.4 — is known
+     * by its agents: there name and description stand on the agent itself,
+     * since then under {@code definition}. A server without any agent cannot
+     * be told apart and passes; there is nothing to show wrongly then.
+     */
+    private JsonNode supported(HttpResponse<String> response, String path) throws IOException {
+        if (response.statusCode() == 401 || response.statusCode() == 403) {
+            throw new UnsupportedServerException(
+                    "This server asks for a sign-in, which this client cannot do.", null);
+        }
+        expect2xx(response, path);
+        JsonNode agents = mapper.readTree(response.body());
+        if (agents.isArray() && !agents.isEmpty() && !agents.get(0).path("definition").isObject()) {
+            throw new UnsupportedServerException("This server is MindConnect "
+                    + ServerReleases.LAST_OLD_SERVER + " or older. This client needs a newer server. "
+                    + "The clients that work with this server are version "
+                    + ServerReleases.CLIENT_FOR_OLD_SERVERS + ":",
+                    ServerReleases.CLIENT_FOR_OLD_SERVERS_URL);
+        }
+        return agents;
     }
 
     private JsonNode getJson(String path) throws IOException, InterruptedException {

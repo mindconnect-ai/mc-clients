@@ -9,6 +9,7 @@ import ai.mindconnect.ui.model.UiColumn;
 import ai.mindconnect.ui.model.UiDialog;
 import ai.mindconnect.ui.model.UiField;
 import ai.mindconnect.ui.model.UiForm;
+import ai.mindconnect.ui.model.UiLink;
 import ai.mindconnect.ui.model.UiNode;
 import ai.mindconnect.ui.model.UiPatch;
 import ai.mindconnect.ui.model.UiRow;
@@ -161,6 +162,12 @@ public final class ServerControlPanel {
                         + "activate it — the active version is what Start launches. With "
                         + "nothing activated, Start takes the newest release. Click a row "
                         + "for what that version changed."),
+                UiText.of("The versions up to " + ServerReleases.LAST_OLD_SERVER + " still run and "
+                        + "serve their Admin UI, but the chat clients of this release cannot talk "
+                        + "to them — those need the clients "
+                        + ServerReleases.CLIENT_FOR_OLD_SERVERS + ":"),
+                UiLink.external("old-server-clients", ServerReleases.CLIENT_FOR_OLD_SERVERS_URL,
+                        "MindConnect clients " + ServerReleases.CLIENT_FOR_OLD_SERVERS + " on GitHub"),
                 releasesTable());
     }
 

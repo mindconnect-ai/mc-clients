@@ -11,6 +11,7 @@ import ai.mindconnect.ui.javafx.SuiFxRenderer;
 import ai.mindconnect.ui.model.UiAction;
 import ai.mindconnect.ui.model.UiField;
 import ai.mindconnect.ui.model.UiForm;
+import ai.mindconnect.ui.model.UiLink;
 import ai.mindconnect.ui.model.UiMenu;
 import ai.mindconnect.ui.model.UiMenuItem;
 import ai.mindconnect.ui.model.UiNode;
@@ -56,6 +57,8 @@ public class ChatApp extends Application {
     private ServerControlPanel panel;
 
     private volatile List<ApiClient.Agent> agents = List.of();
+    /** Set while the server is one this client cannot talk to; the main area then says so. */
+    private volatile ApiClient.UnsupportedServerException unsupportedServer;
     private volatile List<ApiClient.Session> sessions = List.of();
     private volatile String lastMenuSignature = "";
     private volatile String selectedAgentId;
@@ -195,7 +198,19 @@ public class ChatApp extends Application {
     }
 
     private UiNode mainChat() {
+        ApiClient.UnsupportedServerException unsupported = unsupportedServer;
+        if (unsupported != null) return unsupportedServerNotice(unsupported);
         return chatView(defaultEntries());
+    }
+
+    /** In place of the chat: why this server cannot be talked to, and where a client is that can. */
+    private UiNode unsupportedServerNotice(ApiClient.UnsupportedServerException unsupported) {
+        var main = unsupported.link() == null
+                ? UiStack.of(UiText.of(unsupported.getMessage()))
+                : UiStack.of(UiText.of(unsupported.getMessage()),
+                        UiLink.external("old-server-clients", unsupported.link(), unsupported.link()));
+        main.setId("main");
+        return main;
     }
 
     /** The chat main area with the given transcript entries already in place. */
@@ -751,6 +766,7 @@ public class ChatApp extends Application {
         Thread thread = new Thread(() -> {
             try {
                 agents = api().listAgents();
+                unsupportedServer = null;
                 if (selectedAgentId == null && prefs.selectedAgentId() != null
                         && agents.stream().anyMatch(a -> a.id().equals(prefs.selectedAgentId()))) {
                     selectedAgentId = prefs.selectedAgentId();
@@ -763,6 +779,15 @@ public class ChatApp extends Application {
                             .patch(UiPatch.Operation.replace("main", mainChat())));
                 }
                 patchMenuIfChanged();
+            } catch (ApiClient.UnsupportedServerException unsupported) {
+                // The poller asks again with every status change; paint once.
+                boolean news = unsupportedServer == null
+                        || !unsupportedServer.getMessage().equals(unsupported.getMessage());
+                unsupportedServer = unsupported;
+                if (news && !showingServer) {
+                    bus.applyPatch(UiPatch.of()
+                            .patch(UiPatch.Operation.replace("main", mainChat())));
+                }
             } catch (Exception ignored) {
                 // server not up yet — the status poller retries
             }

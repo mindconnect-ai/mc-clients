@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { MindconnectClient } from "./api/client";
+import { MindconnectClient, UnsupportedServerError } from "./api/client";
 import { BackChannel } from "./backchannel/backChannel";
 import { ChatView } from "./chat/chatView";
 import { registerChatParticipant } from "./chat/participant";
@@ -61,8 +61,16 @@ async function withFeedback(server: ServerManager, run: () => Promise<string>): 
   try {
     return await run();
   } catch (e) {
-    const pick = await vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e), "Show Log");
-    if (pick) server.showLog();
+    const release = e instanceof UnsupportedServerError && e.link ? "Open Release Page" : undefined;
+    const pick = await vscode.window.showErrorMessage(
+      e instanceof Error ? e.message : String(e),
+      ...(release ? [release, "Show Log"] : ["Show Log"]),
+    );
+    if (pick === release && e instanceof UnsupportedServerError && e.link) {
+      void vscode.env.openExternal(vscode.Uri.parse(e.link));
+    } else if (pick) {
+      server.showLog();
+    }
     return undefined;
   }
 }

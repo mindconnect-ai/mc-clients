@@ -62,6 +62,21 @@ export interface Frame {
 
 export type ApprovalScope = "once" | "session";
 
+/** The last server release that speaks the old REST API; this extension talks to the servers after it only. */
+export const LAST_OLD_SERVER = "0.8.4";
+/** The last release of the MindConnect clients that talks to the servers up to LAST_OLD_SERVER. */
+export const CLIENT_FOR_OLD_SERVERS = {
+  version: "1.5.0",
+  url: "https://github.com/mindconnect-ai/mc-clients/releases/tag/v1.5.0",
+};
+
+/** A server this extension cannot talk to; `link`, when there is one, leads to an extension that can. */
+export class UnsupportedServerError extends Error {
+  constructor(message: string, readonly link?: string) {
+    super(message);
+  }
+}
+
 export class MindconnectClient {
   constructor(private readonly baseUrl: () => string) {}
 
@@ -72,6 +87,32 @@ export class MindconnectClient {
       return res.ok;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Passes when a server this extension can talk to answers; throws the reason
+   * otherwise — nobody there, a sign-in asked for, or a server from before the
+   * API changed. The server names its version nowhere a client could read it
+   * without signing in, so an old one — up to 0.8.4 — is known by its agents:
+   * there name and description stand on the agent itself, since then under
+   * `definition`. A server without any agent cannot be told apart and passes;
+   * there is nothing to show wrongly then.
+   */
+  async check(signal?: AbortSignal): Promise<void> {
+    const res = await fetch(this.url("/api/agents"), { headers: { accept: "application/json" }, signal }).catch(() => undefined);
+    if (!res) throw new Error(`No MindConnect server answers at ${this.baseUrl()}.`);
+    if (res.status === 401 || res.status === 403) {
+      throw new UnsupportedServerError("This server asks for a sign-in, which this extension cannot do.");
+    }
+    if (!res.ok) throw new Error(`The server at ${this.baseUrl()} answered HTTP ${res.status} to the agent list.`);
+    const agents: unknown = await res.json();
+    if (Array.isArray(agents) && agents.length > 0 && typeof agents[0]?.definition !== "object") {
+      throw new UnsupportedServerError(
+        `This server is MindConnect ${LAST_OLD_SERVER} or older. This extension needs a newer server. `
+          + `The extension that works with this server is version ${CLIENT_FOR_OLD_SERVERS.version}: ${CLIENT_FOR_OLD_SERVERS.url}`,
+        CLIENT_FOR_OLD_SERVERS.url,
+      );
     }
   }
 

@@ -117,9 +117,7 @@ export class ServerManager implements vscode.Disposable {
       if (config.get<string>("mode") === "external") {
         const url = config.get<string>("url") ?? "http://localhost:9090";
         this.set({ kind: "starting", detail: `connecting to ${url}` });
-        if (!(await new MindconnectClient(() => url).ping())) {
-          throw new Error(`No MindConnect server answers at ${url}.`);
-        }
+        await new MindconnectClient(() => url).check();
         this.set({ kind: "running", url, managed: false });
         return url;
       }
@@ -180,6 +178,12 @@ export class ServerManager implements vscode.Disposable {
     });
 
     await this.waitUntilReady(url, child);
+    // A version from before the API changed (mindconnect.server.version names one):
+    // it answers, but the chat could not talk to it. Stopped again and said so.
+    await new MindconnectClient(() => url).check().catch((e) => {
+      child.kill("SIGTERM");
+      throw e;
+    });
     this.log.info(`Server ready at ${url}`);
     // mindconnect.data.base-dir defaults to ./data, relative to the working directory.
     this.set({ kind: "running", url, managed: true, version, dataDir: path.join(home, "data"), namespace: env.MC_NAMESPACE || "local" });
